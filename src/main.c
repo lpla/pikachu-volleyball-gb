@@ -64,6 +64,9 @@ void main(void) {
 
     for (;;) {
         frame_sync();
+        /* Only draw() changes the court sprites. Avoid a 160-byte OAM DMA
+         * on the intervening refreshes. The DMA blocks the audio timer. */
+        DISABLE_OAM_DMA;
         probe = FRAME_BEGIN;
         held = joypad();
         edge = held & ~previous;

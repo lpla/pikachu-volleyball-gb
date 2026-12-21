@@ -52,11 +52,45 @@ assert.equal(logos.size, languages.length);
 
 // One packet holds 32 samples. Padding represents silence.
 const test = Int16Array.from({ length: 33 }, (_, i) => (i % 2 ? 32767 : -32768));
-for (const effect of [true, false]) {
-  const pcm = encodeWave(test, effect);
+for (const mode of ['music', 'mixed', 'solo']) {
+  const mixed = mode === 'mixed';
+  const pcm = encodeWave(test, mode);
   assert.equal(pcm.length, 2 * PACKET_BYTES);
-  assert.equal(pcm[0], effect ? 0x80 : 0xf0);
-  assert.equal(pcm.at(-1), effect ? 0x44 : 0x88);
+  // With the integer midpoint at 8 the positive reference peak is
+  // 8 - 7.5, rounded to 1. Samples beyond that peak can still reach 0.
+  assert.equal(pcm[0], mixed ? 0x80 : 0xf1);
+  const silence = mixed ? 0x44 : 0x88;
+  assert(encodeWave(new Int16Array(97), mode).every((b) => b === silence));
+  if (mode !== 'music') {
+    // A microphone offset should consume no headroom in either copy.
+    assert(encodeWave(new Int16Array(97).fill(700), mode).every((b) => b === silence));
+  }
+  assert.equal(pcm.at(-1), silence);
+}
+
+// The mixer selects the solo copy with SET 5,D, which changes bit
+// 13 of the source address. Check the actual data and the pointer table.
+const header = readFileSync('native/audio.h', 'utf8');
+const table = (name) =>
+  header
+    .match(new RegExp(name + '\\[\\]=\\{([^}]+)'))[1]
+    .split(',')
+    .map(Number);
+const pointers = table('fx_ptr'),
+  lengths = table('fx_length'),
+  banks = table('fx_bank');
+const audio = readFileSync('native/audio.bin');
+assert.equal(audio.length, REGIONS.audio.count * BANK_BYTES);
+for (let id = 1; id <= 7; id++) {
+  const offset = pointers[id] - 0x4000;
+  const size = lengths[id] * PACKET_BYTES;
+  assert(offset >= 0 && offset % PACKET_BYTES === 0);
+  assert(size > 0 && offset + size <= BANK_BYTES / 2);
+  const pos = (banks[id] - REGIONS.audio.first) * BANK_BYTES + offset;
+  const solo = pos + BANK_BYTES / 2;
+  assert(pos >= 0 && solo + size <= audio.length);
+  assert(audio.subarray(pos, pos + size).every((b) => b >> 4 <= 8 && (b & 15) <= 8));
+  assert(audio.subarray(solo, solo + size).some((b) => b >> 4 > 8 || (b & 15) > 8));
 }
 
 // Check that the packed assembly operation matches independent nibble arithmetic with one

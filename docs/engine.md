@@ -81,14 +81,26 @@ The LCD can draw ten sprites on one scanline. A player spans three sprites
 and the ball spans two. If both players jump to meet the ball at the net,
 that leaves room for just two more sprites on that line. The renderer
 reserves the first four [OAM][oam] entries for the ball and can drop a trail
-image. [objects.s](../src/objects.s) fills the entries before VBlank.
+image. [objects.s](../src/objects.s) fills the shadow table in work RAM.
+Only a new drawing needs a DMA transfer at the next VBlank. Skipping
+redundant transfers gives the audio timer a better chance to run on time.
 
-A banner changes 256 bytes of video RAM. An audio interrupt between a
-check of the LCD status and the next write could leave an old pixel on
-screen. [write_pairs](../src/video.c) protects just two bytes at a time.
-Even if horizontal blanking ends immediately after the check, those two
-writes fit in the 80 cycles before the LCD starts fetching pixels. The
-audio timer can run again before the next pair.
+[video.c](../src/video.c) handles two different ways to lose pixels.
+
+- An interrupt between a status check and a write can push the write into
+  [pixel transfer][vram]. The LCD then ignores it. On Color even a failed
+  [palette write][colors] can advance the destination index. Keep the check
+  and both bytes of a color together. Let interrupts run between attempts.
+- A successful write can arrive too late for this refresh. If a banner is
+  already visible, wait until the LCD has scanned line 55 before replacing
+  its 256 bytes. The next refresh sees the complete new size. After the wait
+  there is time for 88 lines. Each aligned eight-byte block is copied in
+  groups of three, three and two. The longest group finishes 72 clock cycles
+  after the status check, inside the 80 cycles of sprite search.
+
+The clouds share their patterns across two scrolling bands. Update them
+before the first band needs them. [art.mjs](../tools/art.mjs) verifies that
+the skipped rows stay the color of the sky at every cloud size.
 
 ### Fitting five languages in one ROM
 
@@ -122,7 +134,21 @@ console and never enters the link protocol.
 
 [sound.c](../src/sound.c) sends 32 four-bit samples at a time to the
 [wave channel][audio]. While one packet plays, the timer interrupt mixes
-the next packet from music, a voice and an impact.
+the next packet from music, a voice and an impact. At 256 packets per
+second this gives 8,192 samples per second.
+
+Why does [the converter](../tools/pcm.mjs) put silence at 8? The midpoint
+of 0 and 15 is 7.5. Feeding rounding error back into the next sample
+would turn a string of zeros into alternating 7s and 8s, a 4,096 Hz tone.
+An integer midpoint gives a constant table. During a run of silent packets
+the timer still advances the music, but leaves the first constant table
+playing. Restarting the channel would interrupt it 256 times per second.
+
+Effects have two encodings in [the same bank](../tools/audio.mjs). The
+lower half uses levels 0–8. Adding a halved sample (0–7) then fits in four
+bits, so a carry can never corrupt the other sample in the byte. When
+only one effect plays, setting address bit 13 selects the 0–15 copy in the
+upper half. Halving the output gain keeps its level close to the mix.
 
 [link.c](../src/link.c) exchanges one byte per player per tick over the
 [serial port][serial]. Both machines simulate the same input pair and
@@ -167,7 +193,11 @@ export SAMEBOY=build/emulator
 make check
 ```
 
-`make music-check` also needs FFmpeg, Python 3, NumPy and SciPy.
+`make music-check` records a full loop and the start of the next one on
+both models. [music.py](../tests/music.py) aligns the introduction once,
+checks the quiet passage at 0.60–0.80 seconds and compares the full track
+in the 80–3,700 Hz band. This test needs FFmpeg, Python 3, NumPy and SciPy.
+
 `make clean` removes the entire `build/` directory, including the test library.
 
 [ref]: https://github.com/gorisanson/pikachu-volleyball/tree/6bc096ad9e25137ae27eb536a6eac1d056be7506
@@ -184,6 +214,8 @@ make check
 [draw]: https://github.com/gorisanson/pikachu-volleyball/blob/6bc096ad9e25137ae27eb536a6eac1d056be7506/src/resources/js/view.js#L462
 [oam]: https://github.com/gbdev/pandocs/blob/master/src/OAM.md
 [tiles]: https://github.com/gbdev/pandocs/blob/master/src/Tile_Data.md
+[vram]: https://github.com/gbdev/pandocs/blob/master/src/Accessing_VRAM_and_OAM.md
+[colors]: https://github.com/gbdev/pandocs/blob/master/src/Palettes.md
 [audio]: https://github.com/gbdev/pandocs/blob/master/src/Audio_Registers.md
 [serial]: https://github.com/gbdev/pandocs/blob/master/src/Serial_Data_Transfer_(Link_Cable).md
 [emulator]: https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d

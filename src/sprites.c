@@ -119,4 +119,6 @@ void draw(void) {
     } else {
         hide_sprites_range(FIRST_TRAIL, AFTER_EFFECTS);
     }
+    /* Commit the completed shadow table on the next VBlank. */
+    ENABLE_OAM_DMA;
 }

@@ -8,6 +8,7 @@
 #pragma bank 2
 #include <gb/gb.h>
 #include <gb/cgb.h>
+#include "video.h"
 #include <gb/metasprites.h>
 #include "front.h"
 #include "game.h"
@@ -35,11 +36,11 @@ static void shade(uint8_t level, uint8_t logo) {
     brightness = level;
     if (_cpu == CGB_TYPE) {
         if (logo) {
-            set_bkg_palette(0, 6, logo_ramp + (uint16_t)level * 24u);
+            fade_colors(BG_INDEX, 24, logo_ramp + (uint16_t)level * 24u);
         } else if (screen == FADE && from_options) {
-            set_bkg_palette(0, 7, settings_ramp + (uint16_t)level * 28);
+            fade_colors(BG_INDEX, 28, settings_ramp + (uint16_t)level * 28);
         } else {
-            set_bkg_palette(0, 8, front_ramp + ((uint16_t)level << 5));
+            fade_colors(BG_INDEX, 32, front_ramp + ((uint16_t)level << 5));
         }
     } else {
         BGP_REG = dmg_fade[level];
@@ -152,7 +153,7 @@ static void present_page(void) {
         pending_page = 0;
         if (screen == OPENING && page <= 55) {
             if (_cpu == CGB_TYPE) {
-                set_bkg_palette(0, 4, intro_ramp + (page << 4));
+                fade_colors(BG_INDEX, 16, intro_ramp + (page << 4));
             } else if (page <= 25) {
                 shade((page * 16u) / 25u, 0);
             }

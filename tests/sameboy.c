@@ -58,7 +58,7 @@ static void sample_cb(GB_gameboy_t *gb, GB_sample_t *s) {
             ++loud;
         }
     }
-    if (snd && stream_frames < (unsigned)capture) {
+    if (snd && (sequence == MUSIC_TEST || stream_frames < (unsigned)capture)) {
         fwrite(s, sizeof(*s), 1, snd);
     }
 }
@@ -129,6 +129,23 @@ static void check_language(GB_gameboy_t *gb) {
         picture(frame == 70 ? "previous" : "options");
         ++checks;
     }
+    /* VRAM may look correct at VBlank even if the LCD saw half a
+     * banner. After the fade this rectangle has a static background.
+     * Each of the six sizes should change the picture exactly once. */
+    if (on_court && local >= 41 && local <= 166) {
+        static uint32_t previous[16][64];
+        static unsigned changes;
+        int changed = 0;
+        for (unsigned y = 0; y < 16; ++y) {
+            const uint32_t *row = pixels + (40 + y) * 160 + 48;
+            changed |= memcmp(previous[y], row, sizeof previous[y]) != 0;
+            memcpy(previous[y], row, sizeof previous[y]);
+        }
+        changes += local > 41 && changed;
+        if (local == 166) {
+            assert(changes == 6);
+        }
+    }
     if (on_court && local == 162) {
         assert(R(language) == target_language);
         assert(
@@ -160,6 +177,35 @@ static void check_language(GB_gameboy_t *gb) {
     }
 }
 
+/* VBlank runs before the next OAM DMA. The sprite list just displayed
+ * must match the shadow table at the previous VBlank, including frames
+ * where the game saved time by skipping the transfer. */
+static void check_oam(void) {
+    static uint8_t expected[160];
+    if (local > 1) {
+        assert(!memcmp(expected, oam, sizeof expected));
+    }
+    memcpy(expected, ram.shadow_OAM, sizeof expected);
+}
+
+/* Read back only bytes the cartridge has initialized. A write to a CGB
+ * data port in mode 3 can advance the auto-increment index without ever
+ * changing the color, so the final index alone tells us very little. */
+static uint8_t palette[2][64], known[2][64];
+static void check_colors(GB_gameboy_t *gb) {
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        const uint8_t *actual = GB_get_direct_access(
+            gb, bank ? GB_DIRECT_ACCESS_OBP : GB_DIRECT_ACCESS_BGP, NULL, NULL);
+        for (unsigned i = 0; i < 64; ++i) {
+            if (known[bank][i] && palette[bank][i] != actual[i]) {
+                fprintf(stderr, "Frame %d palette %u byte %u expected %u got %u\n", frame, bank, i,
+                        palette[bank][i], actual[i]);
+                exit(5);
+            }
+        }
+    }
+}
+
 static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type) {
     if (type != GB_VBLANK_TYPE_NORMAL_FRAME) {
         return;
@@ -175,6 +221,12 @@ static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type) {
     ++frame;
     ++local;
     frame_end = 1;
+    if (GB_is_cgb_in_cgb_mode(gb)) {
+        check_colors(gb);
+    }
+    if (on_court) {
+        check_oam();
+    }
     if (sequence == LANGUAGE_TOUR) {
         check_language(gb);
     }
@@ -271,6 +323,31 @@ static void emit_trace(void) {
                 R(cpu_mask) & CPU_RIGHT ? none : buttons);
 }
 static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
+    if ((addr == 0xff69 || addr == 0xff6b) && GB_is_cgb_in_cgb_mode(gb)) {
+        unsigned bank = addr == 0xff6b;
+        unsigned index = GB_safe_read_memory(gb, addr - 1) & 63;
+        palette[bank][index] = v;
+        known[bank][index] = 1;
+        if ((GB_safe_read_memory(gb, 0xff40) & 0x80) &&
+            (GB_safe_read_memory(gb, 0xff41) & 3) == 3) {
+            fprintf(stderr, "Palette write during pixel transfer at frame %d\n", frame);
+            exit(5);
+        }
+    }
+    /* The same cloud tiles are reused lower down. Check each pixel
+     * row against its first scanline, not just its last use. */
+    const unsigned cloud = 0x9000 + PUFF * 16;
+    if (on_court && addr >= cloud && addr < cloud + 96 &&
+        (GB_safe_read_memory(gb, 0xff40) & 0x80)) {
+        const unsigned offset = addr - cloud;
+        const unsigned first = 16 + (offset / 48) * 8 + (offset % 16) / 2;
+        const unsigned ly = GB_safe_read_memory(gb, 0xff44);
+        if (ly < 144 && ly >= first) {
+            fprintf(stderr, "Frame %d cloud byte %u at line %u, needed at %u\n", frame, offset, ly,
+                    first);
+            exit(5);
+        }
+    }
     if (addr == 0xff43 && on_court) {
         unsigned y = GB_safe_read_memory(gb, 0xff44);
         /* SCX changes belong in empty bands. Check the actual write rather than the time
@@ -510,19 +587,20 @@ static unsigned keys(void) {
                 return KEY_LEFT;
             }
             return n == 39 ? KEY_START : 0;
-        case MUSIC_TEST:
-            if (n == 7 || n == 15 || n == 23) {
+        case MUSIC_TEST: /* Endless practice, music only, no pause at frame 440. */
+            if (n == 7 || n == 15 || n == 31) {
                 return KEY_DOWN;
             }
-            if (n == 31 || n == 39) {
+            if (n == 23 || n == 39 || n == 47) {
                 return KEY_RIGHT;
             }
-            return n == 47 ? KEY_START : 0;
+            return n == 55 ? KEY_START : 0;
         default:
             return n == 16 ? KEY_START : 0;
         }
     }
-    if (sequence == CPU_DEMO || sequence == AUTO_DEMO || sequence == TITLE_SEQUENCE) {
+    if (sequence == CPU_DEMO || sequence == AUTO_DEMO || sequence == TITLE_SEQUENCE ||
+        sequence == MUSIC_TEST) {
         return 0;
     }
     if (n == 440 || n == 493) {
@@ -584,6 +662,8 @@ int main(int argc, char **argv) {
                    "left,right,ended,audio,x,y,power\n");
     if (capture) {
         vid = output("rgba");
+    }
+    if (capture || sequence == MUSIC_TEST) {
         snd = output("pcm");
     }
     GB_set_write_memory_callback(gb, write_cb);
@@ -618,6 +698,8 @@ int main(int argc, char **argv) {
     fclose(stats);
     if (vid) {
         fclose(vid);
+    }
+    if (snd) {
         fclose(snd);
     }
     GB_free(gb);

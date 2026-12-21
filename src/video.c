@@ -71,10 +71,126 @@ check_lcd:
 }
 // clang-format on
 
+/* Use aligned eight-byte blocks for patterns. A banner must fit in
+ * the 88 lines left after line 55. The clouds have an even earlier
+ * deadline. Copy 3 + 3 + 2 bytes. INC E is safe within the block,
+ * since only the last increment can cross a page. From the STAT read
+ * to the third store costs 8 + 8 + 3 * (8 + 8) + 2 * 4 = 72 T-cycles,
+ * within the 80 above. Call with IME on and a nonzero block count. */
+// clang-format off
+static void write_blocks(uint8_t *dest, const uint8_t *source, uint8_t blocks) __sdcccall(0) __naked {
+    (void)dest;
+    (void)source;
+    (void)blocks;
+    __asm
+        push bc
+        ldhl sp,#4
+        ld a,(hl+)
+        ld e,a
+        ld a,(hl+)
+        ld d,a
+        ld a,(hl+)
+        ld c,a
+        ld a,(hl+)
+        ld b,(hl)
+        ld h,a
+        ld l,c
+next_block:
+        ld c,#2
+        jr block_three
+retry_three:
+        ei
+        nop
+block_three:
+        di
+        ldh a,(_STAT_REG)
+        and #2
+        jr nz,retry_three
+        ld a,(hl+)
+        ld (de),a
+        inc e
+        ld a,(hl+)
+        ld (de),a
+        inc e
+        ld a,(hl+)
+        ld (de),a
+        ei
+        inc e
+        dec c
+        jr nz,block_three
+        jr block_two
+retry_two:
+        ei
+        nop
+block_two:
+        di
+        ldh a,(_STAT_REG)
+        and #2
+        jr nz,retry_two
+        ld a,(hl+)
+        ld (de),a
+        inc e
+        ld a,(hl+)
+        ld (de),a
+        ei
+        inc de
+        dec b
+        jr nz,next_block
+        pop bc
+        ret
+    __endasm;
+}
+// clang-format on
+
+/* A CGB palette write in mode 3 advances the index but leaves the
+ * previous byte in color RAM. The resulting color can survive several
+ * refreshes. Keep the STAT test and both bytes of one color together,
+ * letting audio and scrolling run between colors. See Pan Docs, Palettes.
+ * Only used by the fades. Initial setup has the LCD off. */
+// clang-format off
+void fade_colors(uint8_t port, uint8_t colors, const uint16_t *source) __sdcccall(0) __naked {
+    (void)port;
+    (void)colors;
+    (void)source;
+    __asm
+        push bc
+        ldhl sp,#4
+        ld a,(hl+)
+        ld c,a
+        ld a,#0x80
+        ldh (c),a
+        inc c
+        ld a,(hl+)
+        ld b,a
+        ld a,(hl+)
+        ld h,(hl)
+        ld l,a
+        jr check_color
+retry_color:
+        ei
+        nop
+check_color:
+        di
+        ldh a,(_STAT_REG)
+        and #2
+        jr nz,retry_color
+        ld a,(hl+)
+        ldh (c),a
+        ld a,(hl+)
+        ldh (c),a
+        ei
+        dec b
+        jr nz,check_color
+        pop bc
+        ret
+    __endasm;
+}
+// clang-format on
+
 /* All changing patterns use IDs 0..127 at $9000. The court map at $9800
  * has a stride of 32. Each live row update spans an even number of tiles. */
 #define WRITE_PATTERNS(first, count, src)                                                          \
-    write_pairs((uint8_t *)(0x9000u + (first) * 16u), (src), (count) * 8)
+    write_blocks((uint8_t *)(0x9000u + (first) * 16u), (src), (count) * 2)
 #define WRITE_ROW(x, y, width, src)                                                                \
     write_pairs((uint8_t *)(0x9800u + (y) * 32u + (x)), (src), (width) / 2)
 
@@ -94,7 +210,16 @@ void beach_step(void) {
         WRITE_PATTERNS(OCEAN, 6, surf + (uint16_t)level * 96u);
     } else if (displayed_cloud != puff) {
         displayed_cloud = puff;
-        WRITE_PATTERNS(PUFF, 6, clouds + (uint16_t)puff * 96u);
+        /* Rows 0..4 of all three upper tiles are always plain sky.
+         * The last two rows are also sky. End the last contiguous
+         * run early to avoid writing after the LCD has read them. */
+        const uint8_t *shape = clouds + (uint16_t)puff * 96u;
+        uint8_t *base = (uint8_t *)(0x9000u + PUFF * 16u);
+        write_pairs(base + 10, shape + 10, 3);
+        write_pairs(base + 26, shape + 26, 3);
+        write_pairs(base + 42, shape + 42, 3);
+        write_blocks(base + 48, shape + 48, 5);
+        write_pairs(base + 88, shape + 88, 2);
     }
 }
 
@@ -115,14 +240,49 @@ void menu_screen(void) {
     set_bkg_tiles(0, 0, 20, 18, UI_SETTINGS_MAP);
     SWITCH_ROM(1);
 }
+/* A legal VRAM write can still tear a picture if the LCD scans it
+ * halfway through the upload. Score digits occupy lines 0..15 and
+ * the start banner occupies 40..55. Sleep while the old image is being
+ * displayed. The court already requests STAT interrupts at 16 and 56.
+ * Test LY with interrupts masked so neither wakeup can be lost.
+ * Never call with the LCD or court interrupts disabled. */
+// clang-format off
+static void after_line(uint8_t first_free) __naked {
+    (void)first_free;
+    __asm
+        ld e,a
+wait_for_line:
+        di
+        ldh a,(_LY_REG)
+        cp #144
+        jr nc,wait_display
+        cp e
+        jr nc,line_ready
+wait_display:
+        halt
+        nop
+        ei
+        nop
+        jr wait_for_line
+line_ready:
+        ei
+        ret
+    __endasm;
+}
+// clang-format on
+
 /* A banner uses 8 × 2 patterns. Only the first upload needs to change the map and lock the
  * scrolling band. Restore rows (6,5) and (6,6) from the plain court to hide it. */
 void banner(uint8_t id) {
     if (id) {
+        if (wind_locked) {
+            after_line(56);
+        }
         SWITCH_ROM(UI_BANK);
         WRITE_PATTERNS(BANNER, 16, UI_BANNERS + ((uint16_t)(id - 1u) << 8));
         SWITCH_ROM(1);
         if (!wind_locked) {
+            after_line(56);
             wind_locked = 1;
             WRITE_ROW(6, 5, 8, banner_map);
             WRITE_ROW(6, 6, 8, banner_map + 8);
@@ -143,6 +303,9 @@ static void score_tiles(uint8_t x, const uint8_t *tiles) {
 void points(uint8_t side, uint8_t score) {
     uint8_t x = side ? 17 : 2;
     uint8_t idx = side ? COUNTER + 8 : COUNTER + 4;
+    if (LCDC_REG & LCDCF_ON) {
+        after_line(16);
+    }
     if (score >= 10) {
         if (score == 10) {
             const uint8_t one[] = {COUNTER, COUNTER + 1, COUNTER + 2, COUNTER + 3};

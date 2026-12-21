@@ -14,13 +14,15 @@
  * Music occupies 0..15 per nibble and each effect 0..8. Halve music before adding the
  * first effect. With two effects, halve the sum again before adding the impact. At most 7
  * + 8 = 15, so adding a byte never carries from one sample to the next. AND $ee then RRCA
- * shifts each nibble independently. Without music, $44 supplies two half-scale silent
- * samples. */
+ * shifts each nibble independently. An isolated effect uses a separate 0..15 copy in the
+ * upper half of the same ROM bank. */
 volatile uint8_t music_enabled, audio_hold;
 static volatile uint16_t music_cursor, voice_left, hit_left;
 static volatile uint16_t voice_ptr, hit_ptr;
 static volatile uint8_t voice_bank, hit_bank, buffered;
-static uint8_t mix[16];
+/* Byte 16 holds the NR50 gain for the same packet, even when a new
+ * effect starts between preparation and playback. */
+static uint8_t mix[17];
 /* The $0050 vector jumps here directly. Save the registers and return with RETI ourselves.
  * The assembler expands .irp and .rept so the mixer pays no loop branch per sample. */
 // clang-format off
@@ -33,14 +35,20 @@ void wave_isr(void) __naked {
         ld a,(_audio_hold)
         or a
         jp nz,wave_silence
+        ; 0 = empty, 1 = fresh data, 2 = first flat packet, 3 = still flat.
+        ; Repeating a constant table needs no DAC restart. A restart
+        ; would insert a short gap 256 times per second even in silence.
         ld a,(_buffered)
         or a
         jr z,wave_prepare
-        ; Disconnect output, stop the DAC, and replace wave RAM while the channel is off.
-        ; NR51 = $44 routes CH3 back to both outputs.
+        cp #3
+        jr z,wave_prepare
+        ; Leave NR51 connected. Muting and reconnecting both outputs
+        ; around a wave RAM write adds another step to the waveform.
+        ld a,(_mix+16)
+        ldh (_NR50_REG),a
         ld hl,#_mix
         xor a
-        ldh (_NR51_REG),a
         ldh (_NR30_REG),a
         .irp offset,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
             ld a,(hl+)
@@ -50,13 +58,13 @@ void wave_isr(void) __naked {
         ldh (_NR30_REG),a
         ld a,#0x87
         ldh (_NR34_REG),a
-        ld a,#0x44
-        ldh (_NR51_REG),a
 wave_prepare:
         ; STAT and VBlank may now interrupt mixing. Neither changes ROM banks. Delaying EI
         ; until the end can visibly offset one cloud row during a smash. B tracks pending
         ; voice data and C tracks impact data.
         ei
+        ld a,#0x77
+        ld (_mix+16),a
         ld hl,#_voice_left
         ld a,(hl+)
         or (hl)
@@ -71,7 +79,23 @@ wave_prepare:
         ld a,b
         or c
         jp z,wave_drain
+        ; Two effects need a half-level silent base. For a single
+        ; source start at zero and use the full-range copy instead.
+        ld a,b
+        or a
+        jr z,wave_solo
+        ld a,c
+        or a
+        jr z,wave_solo
         ld a,#0x44
+        jr wave_base
+wave_solo:
+        ; The wide copy has 7.5/4 times the amplitude. Use 4/8
+        ; output gain to keep it close to the mixed version.
+        ld a,#0x33
+        ld (_mix+16),a
+        xor a
+wave_base:
         ld hl,#_mix
         .rept 16
             ld (hl+),a
@@ -154,6 +178,12 @@ wave_store_voice:
         jr nc,wave_mix_voice
         dec (hl)
 wave_mix_voice:
+        ; Select $6000..$7fff only when no other source is playing.
+        ld a,(_music_enabled)
+        or c
+        jr nz,wave_add_voice
+        set 5,d
+wave_add_voice:
         ld hl,#_mix
         ld a,c
         or a
@@ -195,6 +225,12 @@ wave_store_hit:
         jr nc,wave_mix_hit
         dec (hl)
 wave_mix_hit:
+        ; Select $6000..$7fff only when no other source is playing.
+        ld a,(_music_enabled)
+        or b
+        jr nz,wave_add_hit
+        set 5,d
+wave_add_hit:
         ld hl,#_mix
         .rept 16
             ld a,(de)
@@ -207,7 +243,24 @@ wave_restore_bank:
         ; prediction bank selected in predict.s.
         ld a,(#__current_bank)
         ld (_rROMB0),a
+        ; Test for exact silence after mixing. Stop at the first
+        ; unequal byte. Quiet non-zero samples must still play.
+        ld hl,#_mix
+        ld a,#0x88
+        .rept 16
+            cp (hl)
+            jr nz,wave_fresh
+            inc hl
+        .endm
+        ld a,(_buffered)
+        cp #2
+        ld a,#2
+        jr c,wave_queued
+        inc a
+        jr wave_queued
+wave_fresh:
         ld a,#1
+wave_queued:
         ld (_buffered),a
         jr wave_return
 wave_drain:

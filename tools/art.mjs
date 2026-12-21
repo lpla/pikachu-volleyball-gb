@@ -191,6 +191,10 @@ function makeMaps(reduce, tables) {
     const a = board(24, 16, 1),
       h = Math.round(w * 0.49);
     copy(a, reduce('objects/cloud', w, h, 'cloud'), (24 - w) >> 1, 10 - (h >> 1));
+    // beach_step skips the first five rows and stops two rows
+    // short of the end of the last tile. Both areas must be sky.
+    if ([...a.slice(0, 5), ...a.slice(14)].some((row) => row.some((c) => c !== 1)))
+      throw Error('Cloud exceeds upload area');
     puffs.push(Array.from({ length: 6 }, (_, i) => tile(a, (i % 3) * 8, i < 3 ? 0 : 8)));
   }
   background.tiles.splice(puff, 6, ...puffs[0]);

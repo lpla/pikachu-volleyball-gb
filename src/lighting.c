@@ -1,6 +1,7 @@
 #pragma bank 3
 #include <gb/gb.h>
 #include <gb/cgb.h>
+#include "video.h"
 #include "fades.inc"
 
 /* 17 fade levels from black (0) to full color (16). Each CGB level spans eight background
@@ -10,8 +11,8 @@
 void light(uint8_t level) BANKED {
     if (_cpu == CGB_TYPE) {
         const uint16_t *p = court_light[level];
-        set_bkg_palette(0, 8, p);
-        set_sprite_palette(0, 5, p + 32);
+        fade_colors(BG_INDEX, 32, p);
+        fade_colors(OBJ_INDEX, 20, p + 32);
     } else {
         static const uint8_t grey[17] = {0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfa, 0xfa, 0xf9,
                                          0xf9, 0xf9, 0xe9, 0xe9, 0xe4, 0xe4, 0xe4, 0xe4};

@@ -6,7 +6,7 @@ import { BANK_BYTES, PACKET_BYTES, REGIONS, SAMPLE_RATE, regionBuffer } from './
 import { encodeWave } from './pcm.mjs';
 
 const base = process.argv[2] + '/src/resources/assets/sounds/';
-function wave(file, effect) {
+function wave(file) {
   const raw = execFileSync(
     'ffmpeg',
     ['-v', 'error', '-i', base + file, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', '-'],
@@ -14,11 +14,11 @@ function wave(file, effect) {
   );
   const samples = new Int16Array(raw.length / 2);
   for (let i = 0; i < samples.length; i++) samples[i] = raw.readInt16LE(2 * i);
-  return encodeWave(samples, effect);
+  return samples;
 }
 
 const pcm = regionBuffer('audio');
-const music = wave('bgm.mp3', false);
+const music = encodeWave(wave('bgm.mp3'), 'music');
 const musicSpace = 21 * BANK_BYTES;
 if (music.length > musicSpace) throw Error('Music exceeds the allocated banks');
 pcm.set(music);
@@ -28,13 +28,18 @@ pcm.set(music);
 const pointers = [0x4000],
   banks = [REGIONS.audio.first],
   lengths = [0];
+// Each effect bank has matching 8 KiB halves. Selecting address bit 13
+// gives the same packet at full resolution when the effect plays alone.
+const halfBank = BANK_BYTES / 2;
 let offset = musicSpace;
 for (let id = 140; id <= 146; id++) {
-  const bytes = wave('WAVE' + id + '_1.wav', true);
-  // The interrupt can change banks between effects, never in the middle of one.
-  if (bytes.length > BANK_BYTES) throw Error('Effect exceeds one bank ' + id);
-  if ((offset % BANK_BYTES) + bytes.length > BANK_BYTES)
+  const samples = wave('WAVE' + id + '_1.wav');
+  const bytes = encodeWave(samples, 'mixed');
+  if (bytes.length > halfBank) throw Error('Effect exceeds half a bank ' + id);
+  if ((offset % BANK_BYTES) + bytes.length > halfBank)
     offset = Math.ceil(offset / BANK_BYTES) * BANK_BYTES;
+  if (offset + halfBank + bytes.length > pcm.length) throw Error('Effect banks exhausted');
+  pcm.set(encodeWave(samples, 'solo'), offset + halfBank);
   pointers.push(0x4000 + (offset % BANK_BYTES));
   banks.push(REGIONS.audio.first + Math.floor(offset / BANK_BYTES));
   lengths.push(bytes.length / PACKET_BYTES);

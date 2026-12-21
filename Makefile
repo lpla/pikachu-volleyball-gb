@@ -51,7 +51,7 @@ build/match.o: src/round.h
 build/main.o build/match.o build/options.o build/front.o build/link.o: src/game.h src/physics.h
 build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.h src/sound.h
 build/match.o build/options.o build/front.o: src/timing.h src/link.h
-build/match.o build/options.o: src/video.h
+build/match.o build/options.o build/lighting.o build/front.o: src/video.h
 build/pages.o: src/front.h
 build/match.o build/video.o build/sky.o build/front.o: src/sky.h
 build/link.o: src/link.h
@@ -99,9 +99,12 @@ check capture: $(CHECK_DEPS) unit
 	$(if $(filter capture,$@),node tools/capture.mjs)
 
 music-check: all build/sameboy
-	build/sameboy build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/dmg_boot.bin" dmg 5 520 build/music 505
-	python3 tests/music.py "$(REF)" build/music.pcm >build/music.json
-	cat build/music.json
+	@set -e; for model in dmg cgb; do \
+		build/sameboy build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" \
+			$$model 5 5150 build/music-$$model 0; \
+		python3 tests/music.py "$(REF)" build/music-$$model.pcm $$model >build/music-$$model.json; \
+		cat build/music-$$model.json; \
+	done
 
 # Check the code and asset formats without fetching the reference project.
 verify: all unit
