@@ -5,6 +5,7 @@
 #include "round.h"
 #include "beach.h"
 #include "timing.h"
+#include "remainders.h"
 
 static void place(int16_t x, uint8_t y, int8_t vx, int16_t vy) {
     new_match(HUMAN_PAIR, 42);
@@ -154,7 +155,17 @@ static void scenery_does_not_play(void) {
     assert(rng == before);
 }
 
+static void check_remainders(void) {
+    for (uint32_t n = 0; n <= UINT16_MAX; ++n) {
+        assert(fold_bytes(n) <= 45);
+        assert(mod3(n) == n % 3);
+        assert(mod5(n) == n % 5);
+        assert(multiple_of_20(n) == (n % 20 == 0));
+    }
+}
+
 int main(void) {
+    check_remainders();
     net_boundary();
     world_limits();
     hyper_frame();

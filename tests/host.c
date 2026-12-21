@@ -5,20 +5,7 @@
  * The scalar build never loads the cartridge tables. */
 enum { BEGIN, SERVE, STEP, WINNER, PREDICT };
 #ifdef SIM_TABLES
-uint8_t flight_rom[65536];
-uint8_t shot_rom[524288];
-static void load_tables(void) {
-    FILE *shot = fopen("build/shots.bin", "rb");
-    if (!shot || fread(shot_rom, 1, 524288, shot) != 524288) {
-        exit(1);
-    }
-    fclose(shot);
-    FILE *lut = fopen("build/flight.bin", "rb");
-    if (!lut || fread(flight_rom, 1, 65536, lut) != 65536) {
-        exit(1);
-    }
-    fclose(lut);
-}
+void load_tables(void);
 #endif
 int main(void) {
 #ifdef SIM_TABLES

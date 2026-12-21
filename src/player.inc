@@ -20,7 +20,7 @@ static void DECIDE(void) {
     }
     if (magnitude(target - player->x) > bold + 8) {
         input->x = player->x < target ? 1 : -1;
-    } else if (random15() % 20u == 0) {
+    } else if (multiple_of_20(random15())) {
         player->stand = random15() & 1;
     }
     if (player->state == IDLE) {
@@ -164,7 +164,7 @@ static void CONTACT(void) {
         ball.vx = third[offset];
     }
     if (!ball.vx) {
-        ball.vx = (int8_t)(random15() % 3u) - 1;
+        ball.vx = (int8_t)mod3(random15()) - 1;
     }
     ball.vy = -magnitude(ball.vy);
     if (ball.vy > -15) {

@@ -2,6 +2,7 @@
  * Kyutae Lee in revision 6bc096a identify the source of each rule. Game coordinates and
  * tick counts are independent of display hardware. */
 #include "physics.h"
+#include "remainders.h"
 #include <stddef.h>
 
 /* The assembly predictor reads two bytes at X and one at Y. Fail at compile time if a
@@ -56,6 +57,9 @@ void serve(uint8_t to_right) {
     left.frame = right.frame = left.state = right.state = 0;
     left.swing = right.swing = 1;
     left.delay = right.delay = 0;
+    /* This draw only runs between rallies. Keep ordinary division here.
+     * Its timing at match setup affects the phase of the audio interrupt
+     * during the first palette fade. The fast remainders are for step(). */
     left.bold = (uint8_t)(random15() % 5u);
     right.bold = (uint8_t)(random15() % 5u);
     ball.x = to_right ? COURT_WIDTH - 56 : 56;

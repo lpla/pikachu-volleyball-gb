@@ -22,7 +22,18 @@ static uint32_t pixels[160 * 144];
 static uint64_t counter, lastv, begin, phys, span, peak, misses, active, steps, timing, samples,
     loud, samples_match;
 static unsigned late_scroll, scroll_writes, max_delay, queued_beach;
-enum { LEFT_GAME, CPU_DEMO, RIGHT_PRACTICE, AUTO_DEMO, TITLE_SEQUENCE, MUSIC_TEST, LANGUAGE_TOUR };
+enum {
+    LEFT_GAME,
+    CPU_DEMO,
+    RIGHT_PRACTICE,
+    AUTO_DEMO,
+    TITLE_SEQUENCE,
+    MUSIC_TEST,
+    LANGUAGE_TOUR,
+    CPU_RALLY,
+    SOLO_RALLY
+};
+static int menu_wait;
 static unsigned target_language, checks;
 static int skip, opening_stage, entrance[5], voice_count, impact_count, simultaneous;
 static unsigned front_start, front_max, front_gaps, front_tasks;
@@ -519,6 +530,24 @@ static unsigned keys(void) {
         return 0;
     }
     int n = local;
+    if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
+        /* Reproduce a specific RNG seed using button timing only. Set
+         * 30 Hz and FREE with all sound enabled. The last RIGHT resets
+         * idle, then START samples it after menu_wait refreshes. */
+        if (on_court) {
+            return 0;
+        }
+        if (n == 7 && sequence == CPU_RALLY) {
+            return KEY_LEFT;
+        }
+        if (n == 15 || n == 31) {
+            return KEY_DOWN;
+        }
+        if (n == 23 || n == 39) {
+            return KEY_RIGHT;
+        }
+        return n == 39 + menu_wait ? KEY_START : 0;
+    }
     if (sequence == LANGUAGE_TOUR) {
         if (on_court) {
             return (n == 225 || n == 236) ? KEY_START : 0;
@@ -625,14 +654,18 @@ static FILE *output(const char *suffix) {
 int main(int argc, char **argv) {
     if (argc != 9 && argc != 10) {
         fprintf(stderr, "usage: sameboy ROM NOI BOOT dmg|cgb profile frames output_prefix "
-                        "video_frames [language]\n");
+                        "video_frames [language|menu_wait]\n");
         return 2;
     }
     int cgb = !strcmp(argv[4], "cgb");
     sequence = atoi(argv[5]);
     int limit = atoi(argv[6]);
     capture = atoi(argv[8]);
-    if (argc == 10) {
+    if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
+        assert(argc == 10);
+        menu_wait = atoi(argv[9]);
+        assert(menu_wait > 1 && menu_wait < 448);
+    } else if (argc == 10) {
         target_language = atoi(argv[9]);
     }
     assert(target_language < LANGUAGE_COUNT);

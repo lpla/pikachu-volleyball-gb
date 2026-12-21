@@ -12,11 +12,11 @@ EMU_LIB := "$(SAMEBOY)/build/lib/libsameboy.a" -lm
 PARTS := main options match pages video sprites physics atlas sound predict objects link sky vectors front lighting
 OBJS := $(addprefix build/,$(addsuffix .o,$(PARTS)))
 NATIVE := fades.inc opening.h opening.inc opening.bin art.h art.inc audio.h audio.bin
-ENGINE := src/physics.c src/physics.h src/player.inc
+ENGINE := src/physics.c src/physics.h src/player.inc src/remainders.h
 HOST := $(ENGINE) src/round.h tests/record.h tests/host.c
 OBSERVERS := tests/cartridge.h tests/record.h tests/keys.h src/probe.h src/physics.h
 CHECK_DEPS := all build/host build/host-fast build/sameboy build/cable build/coast
-.PHONY: all clean unit rally reference assets assets-check check capture music-check verify
+.PHONY: all clean unit rally reference assets assets-check check capture music-check stress verify
 all: build/PikaVolley.gb
 
 build:
@@ -38,7 +38,7 @@ build/shots.bin: build/flight.bin
 	@test -s $@ || node tools/flight.mjs
 
 # Keep the large generated tables separate from their declarations.
-build/physics.o: src/physics.h src/player.inc
+build/physics.o: src/physics.h src/player.inc src/remainders.h
 build/atlas.o: build/art.h build/art.inc
 build/video.o build/sprites.o: build/art.h src/video.h
 build/video.o: src/beach.h
@@ -76,6 +76,11 @@ build/coast: tests/coast.c src/beach.h | build
 	$(CC) $(HOST_CFLAGS) -o $@ tests/coast.c
 build/host: $(HOST) | build
 	$(CC) $(HOST_CFLAGS) -o $@ tests/host.c src/physics.c
+# Keep the oracle scalar. Only the implementation under test reads the tables.
+build/shots-test: tests/shots.c tests/lookup.c $(ENGINE) | build
+	$(CC) $(HOST_CFLAGS) -o $@ tests/shots.c tests/lookup.c src/physics.c
+build/shot-rom: tests/shot_rom.c $(ENGINE) | build
+	$(CC) $(EMU_CFLAGS) -o $@ tests/shot_rom.c src/physics.c $(EMU_LIB)
 build/host-fast: $(HOST) tests/lookup.c | build
 	$(CC) $(HOST_CFLAGS) -DSIM_TABLES -o $@ tests/host.c src/physics.c tests/lookup.c
 rally: build/rally
@@ -97,6 +102,11 @@ check capture: $(CHECK_DEPS) unit
 	node tests/coast.mjs "$(REF)"
 	node tests/check.mjs "$(REF)" "$(SAMEBOY)" $(TEST_FLAGS) $(if $(filter capture,$@),--capture)
 	$(if $(filter capture,$@),node tools/capture.mjs)
+
+stress: all build/sameboy build/shots-test build/shot-rom
+	build/shots-test
+	build/shot-rom
+	node tests/check.mjs "$(REF)" "$(SAMEBOY)" --stress
 
 music-check: all build/sameboy
 	@set -e; for model in dmg cgb; do \

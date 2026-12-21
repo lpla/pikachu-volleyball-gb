@@ -39,11 +39,21 @@ shot_vertical_index:
     add hl,de
     ld a,h
     or a
-    jp nz,shot_fallback
+    jp nz,shot_wide
     ld a,l
     srl a
     cp #80
-    jp nc,shot_fallback
+    jp nc,shot_wide
+    ; Start at t=0. L holds Y (Ball.y is at offset 13, checked in
+    ; physics.c). E is the byte offset into the horizontal path.
+    ld b,a
+    ld a,(_ball+13)
+    ld l,a
+    ld a,b
+    ld e,#0
+shot_vertical:
+    ; A = vertical page, L = current Y, E = 2*t. A fast net bounce
+    ; can re-enter here without restarting horizontal motion.
     ld b,#4
 shot_find_bank:
     cp #20
@@ -55,10 +65,8 @@ shot_read_flight:
     ld h,a
     ld a,b
     map_bank
-    ; physics.c checks that Ball.y is at offset 13.
-    ;   HL = $4000 + 3 * (page * 256 + y).
-    ld a,(_ball+13)
-    ld l,a
+    ld b,e
+    ; HL = $4000 + 3 * (page * 256 + y).
     ld e,l
     ld d,h
     add hl,hl
@@ -66,10 +74,12 @@ shot_read_flight:
     set 6,h
     ld a,(hl+)
     add a,a
+    add a,b
     ld b,a
     ld a,(hl+)
     ld d,a
     ld e,(hl)
+shot_horizontal:
     ; 2. B = 2*t, C = base bank (56 or 60), D = y, E = vy. Each horizontal path has 64
     ; pairs. Select the bank with x/128 and the byte within it with (x mod 128)*128 + 2*t.
     ; The low nine bits store X. Bit 9 means leftward travel.
@@ -108,8 +118,8 @@ shot_path_index:
     res 1,b
     jp shot_return
 shot_scan:
-    ; At most twelve steps remain near the ground. Net X spans 192..240 inclusive. A set
-    ; bit 8 rules out the entire strip.
+    ; Scan until a net bounce or the floor. Net X spans 192..240 inclusive.
+    ; A set bit 8 rules out the entire strip.
     ld a,(hl+)
     ld b,(hl)
     inc hl
@@ -121,6 +131,7 @@ shot_scan:
     jr c,shot_at_net
 shot_fall:
     ld (spare_x),a
+shot_advance_y:
     ld a,d
     add a,e
     jr c,shot_on_ground
@@ -140,9 +151,13 @@ shot_at_net:
     ;   Address = $4000 + group*4096 + (x-192)*80 + y-177.
     ; Multiply by 80 as (4*n+n)*16.
     ld (spare_x),a
+    ; A very steep shot can start its scan above the net.
+    ld a,d
+    cp #177
+    jr c,shot_advance_y
     ld a,e
     cp #25
-    jr nc,shot_fallback
+    jr nc,shot_fast_bounce
     add a,#31
     map_bank
     ld a,(spare_x)
@@ -200,6 +215,70 @@ shot_return:
 shot_fallback:
     ld bc,#0xffff
     jp shot_return
+
+shot_fast_bounce:
+    ; The forecast reverses a descent before moving. Above speed 24
+    ; we can jump to the ceiling instead of simulating the rest of the
+    ; rally. Horizontal motion is independent of every net bounce.
+    ; HL points to the pair AFTER the current X. Recover 2*t.
+    ld a,l
+    and #0x7f
+    sub #2
+    ld b,a
+    jr shot_rise
+
+shot_wide:
+    ; A second smash can double the incoming speed again. Handle
+    ; magnitudes up to NET_TOP. Beyond that the ceiling and the net
+    ; can interact in one step, so keep the full simulation.
+    ld a,d
+    or a
+    jr z,shot_down
+    inc a
+    jr nz,shot_fallback
+    xor a
+    sub e
+    jr z,shot_fallback
+    cp #177
+    jr nc,shot_fallback
+    ld e,a
+    ld a,(_ball+13)
+    ld d,a
+    ld b,#0
+    jr shot_rise
+shot_down:
+    ld a,e
+    cp #177
+    jr nc,shot_fallback
+    ld a,(_ball+13)
+    ld d,a
+    ld b,#0
+    jp shot_horizontal
+
+shot_rise:
+    ; D = height, E = positive upward speed, B = 2*t. The smallest
+    ; speed here is 25. Its rise of 25 + ... + 1 = 325 exceeds the
+    ; entire 252-unit court. Until the ceiling, vy stays negative and
+    ; the smash rule cannot change it. See tests/lookup.c.
+    ld a,d
+    sub e
+    jr c,shot_ceiling
+    ld d,a
+    dec e
+    inc b
+    inc b
+    jr shot_rise
+shot_ceiling:
+    ; On crossing y=0 the original replaces vy with +1 BEFORE moving.
+    ; After that tick the state is y+1, vy=+2, and t+1. Reuse the
+    ; vertical table, keeping the original horizontal path and speed.
+    ld l,d
+    inc l
+    ld e,b
+    inc e
+    inc e
+    ld a,#41 ; (+2 + 80) / 2
+    jp shot_vertical
 
 ; Iterative predictor. On entry px, py, pv and dx hold a copy of the ball. power_path
 ; selects the net rule. The caller has checked that vy fits a signed byte. HL=x-20,

@@ -46,7 +46,7 @@ function readTiming(path) {
 
 // Capture only the default language for the optional gameplay video.
 // All the other scenarios share the same ROM, boot ROM and input runner.
-function play(path, model, sequence, frames, capture = 0, language = 0) {
+function play(path, model, sequence, frames, capture = 0, argument = 0) {
   const file = path + '.log';
   if (!flags.includes('--summarize')) {
     const log = runner('build/sameboy', [
@@ -58,12 +58,61 @@ function play(path, model, sequence, frames, capture = 0, language = 0) {
       frames,
       path,
       capture,
-      language,
+      argument,
     ]);
     console.log(log.trim());
     write(file, log);
   }
   return read(file, 'utf8');
+}
+
+// A missed refresh shifts subsequent frame numbers. Identify the play
+// by its physics tick, which the JS oracle can reproduce independently.
+// Wait times are counted from the last change in the options menu.
+if (flags.includes('--stress')) {
+  for (const [mode, wait, seed, frames, ticks] of [
+    [7, 345, 17147, 3148, [1304]],
+    [7, 417, 29603, 4556, [1975]],
+    [7, 232, 63133, 14186, [4611, 6905]],
+    [8, 115, 42893, 6014, [2859]],
+    [7, 245, 65383, 5361, [2466]],
+    // Two players choosing at once, long ordinary flights and a late net bounce.
+    [7, 129, 45315, 1740, [713]],
+    [7, 102, 40643, 4210, [1955]],
+    [7, 7, 24209, 5970, [2857, 2891]],
+  ]) {
+    let previous;
+    for (const model of ['dmg', 'cgb']) {
+      const path = 'build/' + model + '-stress-' + wait;
+      const log = play(path, model, mode, frames, 0, wait);
+      assert(log.includes('misses=0') && log.includes('late=0'));
+      const trace = read(path + '.trace');
+      const mask = mode === 7 ? 3 : 2;
+      assert.equal(trace.toString('ascii', 0, trace.indexOf(10)), 'N ' + mask + ' ' + seed);
+      if (previous) assert(previous.equals(trace), 'Different rally on Color');
+      previous = trace;
+      const rows = readTiming(path);
+      assert(rows.every((r) => r.hz === 30 && !r.goal && !r.audio && r.cpu === mask));
+      assert(rows.every((r, i) => r.frame === i + 1 && r.elapsed < result.cycles_per_frame));
+      const plays = rows.filter((r) => r.tick);
+      assert.equal(compare(path + '.trace').steps, plays.length);
+      for (const tick of ticks) {
+        const sample = plays[tick - 1];
+        console.log(
+          model,
+          'menu wait',
+          wait,
+          'tick',
+          tick,
+          'elapsed',
+          sample.elapsed,
+          'physics',
+          sample.physics,
+        );
+      }
+    }
+  }
+  process.exit(0);
 }
 
 let stats = [];

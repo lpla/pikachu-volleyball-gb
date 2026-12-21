@@ -60,8 +60,28 @@ x = 360. Keeping all three rules preserves the opponent's mistakes.
 To [choose a smash][choice], the computer can try six trajectories in one
 tick. [flight.mjs](../tools/flight.mjs) precomputes the parts of those paths
 that repeat. Compare [the C lookup](../tests/lookup.c) with the register
-assignments in [predict.s](../src/predict.s). A shot outside the table's
-range falls back to simulation.
+assignments in [predict.s](../src/predict.s).
+
+- The horizontal path depends only on the starting X and speed. A smash
+  can bounce off the net several times without changing that path.
+- The vertical table skips to the first descent within reach of the net.
+  For a net bounce at speed 1–24, a second table gives the remaining
+  horizontal displacement.
+- At speed 25 or more, the rise would cover at least 25 + 24 + … + 1 = 325
+  units. The entire court is only 252 units tall. Follow Y until the
+  next step would cross the ceiling. The original sets vertical speed
+  to +1 **before** moving. After gravity the ball is at `y + 1` with
+  speed +2. Look up that page again and keep counting time along the
+  original X path. Restarting X here would give a different landing.
+- The computer doubles the incoming speed. Above a launch magnitude of
+  176 the ceiling and the net can both apply on one step. Keep the
+  step-by-step predictor for these shots.
+
+The computer also uses remainders to make decisions. Both 256 and 16
+leave remainder 1 when divided by 3 or 5. [remainders.h](../src/remainders.h)
+uses this to reduce a 16-bit number to a table index from 0 to 45. A
+multiple of 20 must also pass the low-two-bits test for divisibility by 4.
+Each decision consumes exactly the same random draws as the reference.
 
 ## From the court to the LCD
 
@@ -192,6 +212,20 @@ sh tools/local-sameboy.sh /path/to/SameBoy
 export SAMEBOY=build/emulator
 make check
 ```
+
+`make stress` checks all 36,989,106 inputs to the C smash lookup against
+the scalar predictor. [shot_rom.c](../tests/shot_rom.c) calls the linked
+assembly directly on boundary cases and a deterministic sample. It checks
+the result, stack and ROM bank with interrupts off. Use the full game to
+measure frame times.
+
+The same target plays eight 30 Hz practice sessions on each
+model with music and effects enabled. Button timing selects the seed.
+[check.mjs](../tests/check.mjs) verifies each rally against JavaScript and
+prints the cost of the same plays by tick number. In `build/*-stress-*.csv`,
+`elapsed` counts T-cycles from VBlank to `FRAME_END`, including interrupts
+and LCD waits. A refresh lasts 70,224 T-cycles. The `physics` column measures
+a part of that interval, so do not add the two columns.
 
 `make music-check` records a full loop and the start of the next one on
 both models. [music.py](../tests/music.py) aligns the introduction once,
