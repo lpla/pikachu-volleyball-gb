@@ -1,45 +1,102 @@
-import {writeFileSync} from "node:fs";
-// Each bank holds 20 pages of 256 (delta t, new y, new vy) triples.
-// 255 encodes an early floor. Contacts with the pillar are handled later.
-const bytes=Buffer.alloc(4*16384,255);
-for(let v=-80;v<=78;v+=2) for(let y=0;y<=252;y++){
-    let t=0,z=y,w=v;
-    while(z<=176 || w<=0){
-        if(z+w<0) w=1;
-        z+=w++; t++;
-        if(z>252){z=255;break;}
-    }
-    if(t>64||w>255)throw Error('flight table bounds');
-    bytes.set([t,z,w],Math.floor((v+80)/40)*16384+((((v+80)/2)%20)*256+y)*3);
-}
-writeFileSync('build/flight.bin',bytes);
+// Build the tables consumed by _fast_shot in src/predict.s. See tests/lookup.c for the
+// same reader in portable C. Keep all coordinates and velocities in physics.js units.
+import { writeFileSync } from 'node:fs';
+import { BANK_BYTES, regionBuffer } from './layout.mjs';
 
-// A power shot always starts toward the other court at speed 10 or 20.
-// Cache horizontal trajectories, with sign, and the landing displacement
-// after a possible contact with the pillar. The latter is a signed count
-// of 10-unit steps, not an approximated coordinate.
-const lookup=Buffer.alloc(32*16384,255);
-for(let v=1;v<=24;v++)for(const [group,dx] of [10,-10,20,-20].entries()){
-    for(let x=192;x<=240;x++)for(let y=177;y<=252;y++){
-        let a=x,b=y,c=dx,d=v,t=1000;
-        for(;;){
-            if(a+c<20||a+c>432)c=-c;
-            if(b+d<0)d=1;
-            if(a>=192&&a<=240&&b>176&&d>0)d=-d;
-            b+=d;
-            if(b>252||!--t)break;
-            a+=c;d++;
+const FLOOR = 252,
+  NET_TOP = 176,
+  NET_LEFT = 192,
+  NET_RIGHT = 240;
+const LEFT_WALL = 20,
+  RIGHT_WALL = 432,
+  NET_X = 216;
+const vertical = regionBuffer('flight');
+const shots = regionBuffer('shots');
+
+// First height at which the ball descends within reach of the net. The axes evolve
+// independently until that point. A height of 255 marks the floor. Smash velocities are
+// even. Reserving 256 heights per velocity lets the page index occupy the high byte of
+// HL.
+function writeVerticalPaths() {
+  for (let vy = -80; vy <= 78; vy += 2) {
+    const row = (vy + 80) / 2;
+    const bank = Math.floor(row / 20);
+    const page = row % 20;
+    for (let startY = 0; startY <= FLOOR; startY++) {
+      let time = 0,
+        y = startY,
+        dy = vy;
+      while (y <= NET_TOP || dy <= 0) {
+        if (y + dy < 0) dy = 1;
+        y += dy++;
+        time++;
+        if (y > FLOOR) {
+          y = 255;
+          break;
         }
-        if(!t)throw Error('cyclic shot needs original budget');
-        lookup.writeInt8((a-x)/10,(v-1)*16384+group*4096+(x-192)*80+y-177);
+      }
+      if (time >= 64 || dy > 255) throw Error('Vertical path exceeds table bounds');
+      vertical.set([time, y, dy], bank * BANK_BYTES + (page * 256 + startY) * 3);
     }
+  }
 }
-for(const s of [10,20])for(let x=20;x<=432;x++){
-    let a=x,c=x<216?s:-s;
-    for(let n=0;n<64;n++){
-        if(a+c<20||a+c>432)c=-c;
-        lookup.writeUInt16LE(a+(c<0?512:0),(s===10?24:28)*16384+x*128+2*n);
-        a+=c;
+
+function reflect(x, dx) {
+  return x + dx < LEFT_WALL || x + dx > RIGHT_WALL ? -dx : dx;
+}
+
+// expectedLandingPointXWhenPowerHit (FUN_00402870). A hypothetical smash treats the
+// entire post as a top hit. It deliberately differs from the real ball.
+function distanceAfterNet(x, y, dx, dy) {
+  const origin = x;
+  for (let step = 0; step < 1000; step++) {
+    dx = reflect(x, dx);
+    if (y + dy < 0) dy = 1;
+    if (x >= NET_LEFT && x <= NET_RIGHT && y > NET_TOP && dy > 0) dy = -dy;
+    y += dy;
+    if (y > FLOOR) return (x - origin) / 10;
+    x += dx;
+    dy++;
+  }
+  throw Error('Net bounce exceeds the prediction limit');
+}
+
+function writeNetBounces() {
+  // One bank per vertical speed. Each of four 4 KiB quadrants contains 49 columns at an
+  // 80-byte stride, with 76 useful entries.
+  for (let dy = 1; dy <= 24; dy++) {
+    for (const [group, dx] of [10, -10, 20, -20].entries()) {
+      const start = (dy - 1) * BANK_BYTES + group * 4096;
+      for (let x = NET_LEFT; x <= NET_RIGHT; x++) {
+        for (let y = NET_TOP + 1; y <= FLOOR; y++) {
+          const distance = distanceAfterNet(x, y, dx, dy);
+          if (!Number.isInteger(distance)) throw Error('Unrepresentable landing offset');
+          shots.writeInt8(distance, start + (x - NET_LEFT) * 80 + y - (NET_TOP + 1));
+        }
+      }
     }
+  }
 }
-writeFileSync('build/shots.bin',lookup);
+
+function writeHorizontalPaths() {
+  for (const speed of [10, 20]) {
+    const bank = speed === 10 ? 24 : 28;
+    for (let origin = LEFT_WALL; origin <= RIGHT_WALL; origin++) {
+      let x = origin,
+        dx = x < NET_X ? speed : -speed;
+      // Save X before moving and the direction after testing the wall. Bit 9 ($200) is
+      // clear in every valid position from 20 to 432.
+      for (let step = 0; step < 64; step++) {
+        dx = reflect(x, dx);
+        shots.writeUInt16LE(x | (dx < 0 ? 0x200 : 0), bank * BANK_BYTES + origin * 128 + 2 * step);
+        x += dx;
+      }
+    }
+  }
+}
+
+writeVerticalPaths();
+writeNetBounces();
+writeHorizontalPaths();
+writeFileSync('build/flight.bin', vertical);
+writeFileSync('build/shots.bin', shots);

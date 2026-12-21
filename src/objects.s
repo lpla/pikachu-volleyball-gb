@@ -1,16 +1,21 @@
-; Shadow OAM starts at $c000 (asserted by tests). DE walks its low byte.
-; For all calls the source tiles are already ordered left to right.
+; Three sprite writers called from sprites.c. GBDK keeps a copy of OAM at $c000 (checked
+; by tools/pack.mjs) and transfers it to the LCD by DMA at VBlank.
+;
+; HL walks the destination (Y, X, tile ID, attributes), DE walks the tile IDs. B holds the
+; row Y and C the first column X. Using HL for the four writes lets us use (HL+) four
+; times for each INC DE. Source tile IDs may cross a page boundary. Macros unroll the rows
+; at assembly time.
 .module objects
 .globl _tile_ptr,_attr,_obj_y,_obj_x,_obj_dst
 .area _CODE
 .macro beginObj
     ld hl,#_tile_ptr
     ld a,(hl+)
-    ld h,(hl)
-    ld l,a
-    ld a,(_obj_dst)
+    ld d,(hl)
     ld e,a
-    ld d,#0xc0
+    ld a,(_obj_dst)
+    ld l,a
+    ld h,#0xc0
     ld a,(_obj_y)
     ld b,a
     ld a,(_obj_x)
@@ -18,18 +23,17 @@
 .endm
 .macro cell plus
     ld a,b
-    ld (de),a
-    inc e
+    ld (hl+),a
     ld a,c
-    add a,#plus
-    ld (de),a
-    inc e
-    ld a,(hl+)
-    ld (de),a
-    inc e
+    .ifne plus
+        add a,#plus
+    .endif
+    ld (hl+),a
+    ld a,(de)
+    inc de
+    ld (hl+),a
     ld a,(_attr)
-    ld (de),a
-    inc e
+    ld (hl+),a
 .endm
 .macro nextline
     ld a,b

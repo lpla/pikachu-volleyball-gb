@@ -1,0 +1,328 @@
+/* Match flow follows gameLoop, startOfNewGame, round and beforeStartOfNextRound in
+ * pikavolley.js. Separate simulation ticks from LCD refreshes to make room for video
+ * transfers. All timers below count game ticks except phase, which holds a fraction of a
+ * tick.
+ *
+ *   wait_ticks -> rally -> slow -> break_ticks -> next serve
+ *                       -> ended -> finish -> studio logo
+ *
+ * The winner of the point serves next. The server bit records both facts. In practice mode
+ * goal is zero and the ball keeps bouncing without a score. */
+#include <gb/gb.h>
+#include "game.h"
+#include "round.h"
+#include "timing.h"
+#include "probe.h"
+#include "sound.h"
+#include "video.h"
+#include "link.h"
+#include "sky.h"
+#include "front.h"
+
+uint8_t score1, score2, server, wait_ticks, slow, ended, finish, break_ticks;
+uint16_t match_seed;
+static uint8_t match_id = 0;
+static uint32_t phase, rate;
+enum { HUD_CLEAN, UPDATE_SCORE, SHOW_END };
+static uint8_t hud_dirty;
+
+static void reset_clock(void) {
+    phase = 0;
+    rate = hz == 20 ? PHASE_INCREMENT(20) : hz == 25 ? NORMAL_INCREMENT : PHASE_INCREMENT(30);
+}
+
+/* All supported rates are below the LCD's 59.7275 Hz, so at most one tick is due. Keep the
+ * fractional remainder to avoid drift. */
+static uint8_t step_due(void) {
+    phase += rate;
+    if (phase < PHASE_LIMIT) {
+        return 0;
+    }
+    phase -= PHASE_LIMIT;
+    return 1;
+}
+
+void start_match(uint8_t mask) {
+    probe = SCREEN_LOADING;
+    /* Use menu timing to vary solo games. The two consoles can spend different amounts of
+     * time in the link menu. They need a shared seed even with two human players because
+     * some ball contacts use randomness. */
+    match_seed = (0x59d5u + idle * 173u + (uint16_t)match_id++ * 1307u) | 1u;
+    if (mask == HUMAN_PAIR) {
+        match_seed = 0x7135;
+    }
+    new_match(mask, match_seed);
+    ended = score1 = score2 = server = finish = pending = slow = break_ticks = 0;
+    hud_dirty = HUD_CLEAN;
+    wait_ticks = FIRST_SERVE_STEPS;
+    reset_clock();
+    field_screen(goal);
+    draw();
+    if (mask == HUMAN_PAIR) {
+        link_begin(play_mode == LINK_FIRST ? CLOCK_OWNER : CLOCK_PEER);
+        light(16);
+        footer(WAIT_LINK);
+    }
+    screen = MATCH;
+    music(audio == ALL_AUDIO || audio == MUSIC_ONLY);
+    DISPLAY_ON;
+    probe = COURT_VISIBLE;
+}
+
+/* A also means up when aiming a smash. B is already a press event when it arrives here
+ * from game_frame or the link. */
+static void decode(Input *input, uint8_t buttons) {
+    input->x = buttons & J_LEFT ? -1 : buttons & J_RIGHT ? 1 : 0;
+    input->y = buttons & (J_UP | J_A) ? -1 : buttons & J_DOWN ? 1 : 0;
+    input->hit = !!(buttons & J_B);
+}
+
+static void prepare_serve(void) {
+    wind_step();
+    --wait_ticks;
+    if (!score1 && !score2) {
+        /* drawGameStartMessage scales continuously on the web. Use six sizes and keep
+         * 16-tile uploads off the same tick as a palette fade. */
+        if (wait_ticks >= 55) {
+            light(FIRST_SERVE_STEPS - wait_ticks);
+        }
+        switch (wait_ticks) {
+        case 54:
+            banner(START_SMALL);
+            break;
+        case 47:
+            banner(START_2);
+            break;
+        case 38:
+            banner(START_3);
+            break;
+        case 28:
+            banner(START_4);
+            break;
+        case 18:
+            banner(START_5);
+            break;
+        case 8:
+            banner(START_LARGE);
+            break;
+        case 0:
+            banner(HIDE_BANNER);
+            break;
+        }
+    } else {
+        /* READY blinks every five ticks and disappears on serve. */
+        if (wait_ticks % 5 == 0) {
+            banner((wait_ticks / 5) & 1 ? READY_SIGN : HIDE_BANNER);
+        } else if (wait_ticks >= 14) {
+            light(NEXT_SERVE_STEPS - wait_ticks);
+        }
+    }
+}
+
+static void award_point(void) {
+    /* A ball landing on your side scores for your opponent. An immediate bounce can change
+     * velocity, so use the impact location saved in fx. */
+    server = ball.fx < NET_X;
+    if (server) {
+        ++score2;
+    } else {
+        ++score1;
+    }
+    hud_dirty = UPDATE_SCORE;
+    if (score1 == goal || score2 == goal) {
+        ended = 1;
+        declare_winner(server);
+        probe = MATCH_WON;
+    } else {
+        /* Six steps at five per second last 1.2 seconds at any game speed. */
+        slow = hz == 20 ? SLOW_STEPS * 4 : hz == 25 ? SLOW_STEPS * 5 : SLOW_STEPS * 6;
+    }
+}
+
+static void play(void) {
+    if (wait_ticks) {
+        prepare_serve();
+        return;
+    }
+    if (break_ticks) {
+        light((break_ticks - 1) * 3);
+        if (--break_ticks == 0) {
+            serve(server);
+            probe = NEXT_SERVE;
+            wait_ticks = NEXT_SERVE_STEPS;
+            footer(CLEAR_FOOTER);
+            draw();
+        }
+        return;
+    }
+    if (slow) {
+        uint8_t interval = hz == 20 ? 4 : hz == 25 ? 5 : 6;
+        if (--slow % interval) {
+            return;
+        }
+        /* Start the fade now and finish it over the next five ticks. */
+        if (!slow) {
+            break_ticks = 6;
+        }
+    }
+    wind_step();
+    if (!link_role) {
+        pad = (held & ~J_B) | pending;
+        pending = 0;
+        pad2 = pad;
+    }
+    /* DECIDE writes all three CPU input fields before MOVE. Only human players need their
+     * buttons decoded. */
+    if (!(cpu_mask & CPU_LEFT)) {
+        decode(&in1, pad);
+    }
+    if (!(cpu_mask & CPU_RIGHT)) {
+        decode(&in2, pad2);
+    }
+    probe = STEP_BEGIN;
+    step();
+    probe = STEP_END;
+
+    if (audio <= EFFECTS_ONLY) {
+        if (voice_sound) {
+            sample(voice_sound);
+        }
+        if (sound) {
+            sample(sound);
+        }
+    }
+    draw();
+    advance_flash();
+
+    /* The end animation still runs the engine. Neither a bounce here nor a second bounce
+     * in slow motion should award another point. */
+    if (ended) {
+        ++finish;
+        if (finish >= END_STEPS || (finish >= END_SKIP_STEPS && ((pad | pad2) & J_B))) {
+            boot_screen();
+        }
+        return;
+    }
+    if (goal && on_floor && !slow && !break_ticks) {
+        award_point();
+    }
+}
+
+/* Deferred work. At match point the score and the first end banner use separate refreshes.
+ * Collision detection takes priority. */
+static void free_frame(void) {
+    if (paused) {
+        return;
+    }
+    if (hud_dirty == UPDATE_SCORE) {
+        points(server, server ? score2 : score1);
+        if (ended) {
+            footer(server ? RIGHT_WINS : LEFT_WINS);
+        }
+        hud_dirty = ended ? SHOW_END : HUD_CLEAN;
+        return;
+    }
+    if (hud_dirty == SHOW_END) {
+        banner(END_LARGE);
+        hud_dirty = HUD_CLEAN;
+        return;
+    }
+    if (ended) {
+        if (finish == 15) {
+            banner(END_2);
+            return;
+        }
+        if (finish == 30) {
+            banner(END_3);
+            return;
+        }
+        if (finish == 50) {
+            banner(END_SMALL);
+            return;
+        }
+    }
+    beach_step();
+}
+
+static void toggle_pause(void) {
+    paused = !paused;
+    audio_hold = paused;
+    pending = 0;
+    footer(paused ? PAUSE_LABEL : CLEAR_FOOTER);
+}
+
+static void link_frame(void) {
+    if (edge & J_SELECT) {
+        boot_screen();
+        return;
+    }
+    /* Keep exchanging inputs while paused. Otherwise P2 has no clock with which to request
+     * a resume. */
+    pending |= edge & (J_A | J_B | J_UP | J_START);
+    switch (exchange(step_due())) {
+    case WAITING:
+        if (link_status == CONNECTED) {
+            free_frame();
+        }
+        return;
+    case LINK_READY:
+        reset_clock();
+        if (goal) {
+            points(0, 0);
+            points(1, 0);
+        } else {
+            no_points();
+        }
+        footer(CLEAR_FOOTER);
+        return;
+    case LINK_LOST:
+        footer(LOST_LINK);
+        audio_hold = 1;
+        return;
+    case INPUT_PAIR:
+        if ((pad | pad2) & J_START) {
+            if (ended) {
+                boot_screen();
+            } else {
+                toggle_pause();
+            }
+        } else if (!paused) {
+            play();
+        }
+        return;
+    }
+}
+
+void game_frame(void) {
+    if (link_role) {
+        link_frame();
+        return;
+    }
+    if ((edge & J_SELECT) && (paused || ended || cpu_mask == CPU_BOTH)) {
+        boot_screen();
+        return;
+    }
+    if (edge & J_START) {
+        if (ended || cpu_mask == CPU_BOTH) {
+            boot_screen();
+        } else {
+            toggle_pause();
+        }
+        return;
+    }
+    if (paused) {
+        return;
+    }
+    if (cpu_mask == CPU_BOTH && (edge & (J_B | J_A))) {
+        boot_screen();
+        return;
+    }
+    if (!wait_ticks && !break_ticks) {
+        pending |= edge & (J_A | J_B | J_UP);
+    }
+    if (step_due()) {
+        play();
+    } else {
+        free_frame();
+    }
+}

@@ -1,65 +1,110 @@
+# Build the cartridge offline with make all. Start with make unit for the C engine alone.
 GBDK_HOME ?= $(HOME)/.cache/gbdk-2020/4.5.0/gbdk
 REF ?= $(HOME)/pikachu-volleyball
 SAMEBOY ?= $(HOME)/SameBoy
 LCC := $(GBDK_HOME)/bin/lcc
-CFLAGS := -Isrc -Ibuild -Wf--opt-code-speed
-PARTS := main video physics atlas sound predict objects link sky vectors front lighting
+GB_CFLAGS := -Isrc -Ibuild -Wf--opt-code-speed
+HOST_CFLAGS := -std=c11 -O3 -Wall -Wextra -Isrc
+EMU_CFLAGS := -std=gnu11 -O3 -Wall -Wextra -Isrc -I"$(SAMEBOY)/build/include"
+EMU_LIB := "$(SAMEBOY)/build/lib/libsameboy.a" -lm
+
+# Link order also determines code addresses in fixed ROM.
+PARTS := main options match pages video sprites physics atlas sound predict objects link sky vectors front lighting
 OBJS := $(addprefix build/,$(addsuffix .o,$(PARTS)))
-.PHONY: all clean check reference assets capture
+NATIVE := fades.inc opening.h opening.inc opening.bin art.h art.inc audio.h audio.bin
+ENGINE := src/physics.c src/physics.h src/player.inc
+HOST := $(ENGINE) src/round.h tests/record.h tests/host.c
+OBSERVERS := tests/cartridge.h tests/record.h tests/keys.h src/probe.h src/physics.h
+CHECK_DEPS := all build/host build/host-fast build/sameboy build/cable build/coast
+.PHONY: all clean unit rally reference assets assets-check check capture music-check verify
 all: build/PikaVolley.gb
 
 build:
 	mkdir -p build
-build/flight.bin: tools/flight.mjs | build
-	node $<
-# Default build is offline and uses the frozen cartridge resources.
-# Use "make assets" to regenerate them from the supplied upstream atlas/audio.
+
+# Optional source conversion. Only make assets writes native/.
 assets: | build
-	node tools/art.mjs "$(REF)"
-	node tools/audio.mjs "$(REF)"
-	cp build/fades.inc build/opening.h build/opening.inc build/opening.bin build/art.h build/art.inc build/audio.h build/audio.bin native/
-build/fades.inc build/opening.h build/opening.inc build/opening.bin build/art.h build/art.inc build/audio.h build/audio.bin: build/%: native/% | build
+	node tools/import.mjs "$(REF)" --update
+assets-check: | build
+	node tools/import.mjs "$(REF)" --check
+$(addprefix build/,$(NATIVE)): build/%: native/% | build
 	cp "$<" "$@"
-build/lighting.o: build/fades.inc
-build/front.o: build/opening.h build/opening.inc src/front.h
-build/main.o: src/front.h
-build/atlas.o build/video.o: build/art.h build/art.inc
-build/video.o build/main.o build/sky.o build/front.o: src/sky.h
-build/physics.o build/host build/host-fast: src/player.inc
-build/sound.o: build/audio.h
-build/%.o: src/%.s | build
-	$(LCC) -c -o $@ $<
-build/main.o build/video.o: src/video.h
-build/main.o build/video.o build/physics.o build/sound.o build/front.o: src/physics.h
-build/main.o build/sound.o build/front.o: src/sound.h
-build/main.o build/link.o build/front.o: src/link.h
-build/%.o: src/%.c | build
-	$(LCC) $(CFLAGS) -c -o $@ $<
-build/base.gb: $(OBJS)
-	$(LCC) -Wm-yc -Wm-yn"PIKAVOLLEY" -Wl-yt0x19 -Wl-yo128 -Wl-m -Wl-j -o $@ $(OBJS)
+
+# Compute trajectories even in an offline build. Keep the two outputs compatible with GNU
+# Make 3.81 on macOS.
+build/flight.bin: tools/flight.mjs tools/layout.mjs | build
+	node tools/flight.mjs
 build/shots.bin: build/flight.bin
 	@test -s $@ || node tools/flight.mjs
-build/PikaVolley.gb: build/shots.bin build/base.gb build/flight.bin build/audio.bin build/opening.bin tools/pack.mjs
+
+# Keep the large generated tables separate from their declarations.
+build/physics.o: src/physics.h src/player.inc
+build/atlas.o: build/art.h build/art.inc
+build/video.o build/sprites.o: build/art.h src/video.h
+build/video.o: src/beach.h
+build/sprites.o build/sound.o: src/physics.h
+build/front.o: build/opening.h build/opening.inc
+build/lighting.o: build/fades.inc
+build/sound.o: build/audio.h
+build/match.o: src/round.h
+build/main.o build/match.o build/options.o build/front.o build/link.o: src/game.h src/physics.h
+build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.h src/sound.h
+build/match.o build/options.o build/front.o: src/timing.h src/link.h
+build/match.o build/options.o: src/video.h
+build/pages.o: src/front.h
+build/match.o build/video.o build/sky.o build/front.o: src/sky.h
+build/link.o: src/link.h
+
+build/%.o: src/%.s | build
+	$(LCC) -c -o $@ $<
+build/%.o: src/%.c | build
+	$(LCC) $(GB_CFLAGS) -c -o $@ $<
+
+# Dual-mode DMG/CGB (-yc), MBC5 without battery (0x19), 128 banks.
+build/base.gb: $(OBJS)
+	$(LCC) -Wm-yc -Wm-yn"PIKAVOLLEY" -Wl-yt0x19 -Wl-yo128 -Wl-m -Wl-j -o $@ $(OBJS)
+build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin tools/layout.mjs tools/pack.mjs
 	node tools/pack.mjs
-build/host build/host-fast: tests/host.c tests/record.h src/physics.c src/physics.h | build
-	$(CC) -std=c11 -O3 -Wall -Wextra -Isrc $(if $(findstring fast,$@),-DSIM_TABLES) -o $@ tests/host.c src/physics.c
-reference: build/host build/host-fast build/flight.bin build/shots.bin
+
+# Desktop examples and reference tests.
+build/rules: tests/rules.c $(ENGINE) src/round.h src/beach.h src/timing.h | build
+	$(CC) $(HOST_CFLAGS) -o $@ tests/rules.c src/physics.c
+build/rally: examples/rally.c $(ENGINE) src/round.h | build
+	$(CC) $(HOST_CFLAGS) -o $@ examples/rally.c src/physics.c
+build/coast: tests/coast.c src/beach.h | build
+	$(CC) $(HOST_CFLAGS) -o $@ tests/coast.c
+build/host: $(HOST) | build
+	$(CC) $(HOST_CFLAGS) -o $@ tests/host.c src/physics.c
+build/host-fast: $(HOST) tests/lookup.c | build
+	$(CC) $(HOST_CFLAGS) -DSIM_TABLES -o $@ tests/host.c src/physics.c tests/lookup.c
+rally: build/rally
+	build/rally
+unit: build/rules
+	build/rules
+reference: unit build/host build/host-fast build/flight.bin build/shots.bin build/coast
+	node tests/tools.mjs
+	node tests/coast.mjs "$(REF)"
 	node tests/oracle.mjs "$(REF)"
-clean:
-	rm -rf build
 
-build/sameboy: tests/sameboy.c tests/record.h src/physics.h | build
-	$(CC) -std=gnu11 -O3 -Wall -Wextra -Isrc -I"$(SAMEBOY)/build/include" -o $@ tests/sameboy.c "$(SAMEBOY)/build/lib/libsameboy.a" -lm
-build/cable: tests/cable.c tests/record.h src/physics.h | build
-	$(CC) -std=gnu11 -O3 -Wall -Wextra -Isrc -I"$(SAMEBOY)/build/include" -o $@ tests/cable.c "$(SAMEBOY)/build/lib/libsameboy.a" -lm
-check: all build/host build/host-fast build/sameboy build/cable
-	node tests/check.mjs "$(REF)" "$(SAMEBOY)" $(TEST_FLAGS)
-capture: all build/host build/host-fast build/sameboy build/cable
-	node tests/check.mjs "$(REF)" "$(SAMEBOY)" --capture
-	node tools/capture.mjs
+# Run the final ROM. The optional capture target records the same runs.
+build/sameboy: tests/sameboy.c $(OBSERVERS) build/opening.h build/opening.inc | build
+	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/sameboy.c $(EMU_LIB)
+build/cable: tests/cable.c $(OBSERVERS) src/link.h | build
+	$(CC) $(EMU_CFLAGS) -o $@ tests/cable.c $(EMU_LIB)
+check capture: $(CHECK_DEPS) unit
+	node tests/tools.mjs
+	node tests/coast.mjs "$(REF)"
+	node tests/check.mjs "$(REF)" "$(SAMEBOY)" $(TEST_FLAGS) $(if $(filter capture,$@),--capture)
+	$(if $(filter capture,$@),node tools/capture.mjs)
 
-.PHONY: music-check
 music-check: all build/sameboy
 	build/sameboy build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/dmg_boot.bin" dmg 5 520 build/music 505
 	python3 tests/music.py "$(REF)" build/music.pcm >build/music.json
 	cat build/music.json
+
+# Check the code and asset formats without fetching the reference project.
+verify: all unit
+	node tests/tools.mjs
+
+clean:
+	rm -rf build

@@ -1,0 +1,5 @@
+# Review the conversion code instead of generated tile arrays.
+native/** linguist-generated=true
+*.bin binary
+*.s linguist-language=Assembly
+src/player.inc linguist-language=C

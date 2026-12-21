@@ -3,14 +3,27 @@
 #include "sound.h"
 #include "physics.h"
 
-/* One 32-sample wave at 8192 Hz. Emit the previous packet at a fixed
- * offset from the interrupt before touching the mapper or the mixer.
- * Each effect lives wholly inside one MBC5 bank. */
+/* Mix three sources into one wave channel (CH3). The format comes from tools/audio.mjs.
+ * Every 16384 T-cycles, the timer delivers 16 bytes or 32 four-bit samples. 256 packets
+ * per second give 8192 samples per second.
+ *
+ * Play the packet prepared by the PREVIOUS interrupt. The path to triggering NR34 then has
+ * fixed cost even with simultaneous music, voice and impact. The first packet needs one
+ * period to prepare. Pausing preserves the buffered packet.
+ *
+ * Music occupies 0..15 per nibble and each effect 0..8. Halve music before adding the
+ * first effect. With two effects, halve the sum again before adding the impact. At most 7
+ * + 8 = 15, so adding a byte never carries from one sample to the next. AND $ee then RRCA
+ * shifts each nibble independently. Without music, $44 supplies two half-scale silent
+ * samples. */
 volatile uint8_t music_enabled, audio_hold;
-static volatile uint16_t music_cursor,voice_left,hit_left;
-static volatile uint16_t voice_ptr,hit_ptr;
-static volatile uint8_t voice_bank,hit_bank,buffered;
+static volatile uint16_t music_cursor, voice_left, hit_left;
+static volatile uint16_t voice_ptr, hit_ptr;
+static volatile uint8_t voice_bank, hit_bank, buffered;
 static uint8_t mix[16];
+/* The $0050 vector jumps here directly. Save the registers and return with RETI ourselves.
+ * The assembler expands .irp and .rept so the mixer pays no loop branch per sample. */
+// clang-format off
 void wave_isr(void) __naked {
     __asm
         push af
@@ -19,10 +32,12 @@ void wave_isr(void) __naked {
         push hl
         ld a,(_audio_hold)
         or a
-        jp nz,00990$
+        jp nz,wave_silence
         ld a,(_buffered)
         or a
-        jr z,00900$
+        jr z,wave_prepare
+        ; Disconnect output, stop the DAC, and replace wave RAM while the channel is off.
+        ; NR51 = $44 routes CH3 back to both outputs.
         ld hl,#_mix
         xor a
         ldh (_NR51_REG),a
@@ -37,10 +52,10 @@ void wave_isr(void) __naked {
         ldh (_NR34_REG),a
         ld a,#0x44
         ldh (_NR51_REG),a
-00900$:
-        ; The APU write is now complete. Let the LCD split and VBlank
-        ; pre-empt packet preparation. Neither handler changes ROM banks.
-        ; TIMA fires every 16384 T, far beyond this mix and a nested DMA.
+wave_prepare:
+        ; STAT and VBlank may now interrupt mixing. Neither changes ROM banks. Delaying EI
+        ; until the end can visibly offset one cloud row during a smash. B tracks pending
+        ; voice data and C tracks impact data.
         ei
         ld hl,#_voice_left
         ld a,(hl+)
@@ -52,17 +67,19 @@ void wave_isr(void) __naked {
         ld c,a
         ld a,(_music_enabled)
         or a
-        jr nz,00901$
+        jr nz,wave_music
         ld a,b
         or c
-        jp z,00980$
+        jp z,wave_drain
         ld a,#0x44
         ld hl,#_mix
         .rept 16
             ld (hl+),a
         .endm
-        jp 00920$
-00901$:
+        jp wave_voice
+wave_music:
+        ; A 16 KiB bank holds 1024 packets. Music bank = 8 + (cursor >> 10). Advance the
+        ; cursor and wrap at the end of the track.
         ld hl,#_music_cursor
         ld a,(hl+)
         ld h,(hl)
@@ -75,20 +92,22 @@ void wave_isr(void) __naked {
         inc hl
         ld a,h
         cp #>MUSIC_PACKETS_ASM
-        jr nz,00903$
+        jr nz,wave_store_cursor
         ld a,l
         cp #<MUSIC_PACKETS_ASM
-        jr nz,00903$
+        jr nz,wave_store_cursor
         xor a
         ld (_music_cursor),a
         ld (_music_cursor+1),a
-        jr 00904$
-00903$:
+        jr wave_address
+wave_store_cursor:
         ld a,l
         ld (_music_cursor),a
         ld a,h
         ld (_music_cursor+1),a
-00904$:
+wave_address:
+        ; Recover the current index and point into $4000..$7fff. Copy full volume when no
+        ; effects are active, otherwise halve it.
         dec hl
         .rept 4
             add hl,hl
@@ -97,23 +116,25 @@ void wave_isr(void) __naked {
         set 6,h
         ld a,b
         or c
-        jr nz,00910$
+        jr nz,wave_attenuate
         .irp offset,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
             ld a,(hl+)
             ld (_mix+offset),a
         .endm
-        jp 00970$
-00910$:
+        jp wave_restore_bank
+wave_attenuate:
         .irp offset,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
             ld a,(hl+)
             and #0xee
             rrca
             ld (_mix+offset),a
         .endm
-00920$:
+wave_voice:
+        ; Each effect fits one bank and starts on a 16-byte boundary. INC E is safe within
+        ; a packet even if its final byte is at $xxff.
         ld a,b
         or a
-        jp z,00940$
+        jp z,wave_impact
         ld a,(_voice_bank)
         ld (_rROMB0),a
         ld hl,#_voice_ptr
@@ -121,30 +142,30 @@ void wave_isr(void) __naked {
         ld e,a
         ld d,(hl)
         add a,#16
-        jr nc,00921$
+        jr nc,wave_store_voice
         inc (hl)
-00921$:
+wave_store_voice:
         dec hl
         ld (hl),a
         ld hl,#_voice_left
         ld a,(hl)
         sub #1
         ld (hl+),a
-        jr nc,00922$
+        jr nc,wave_mix_voice
         dec (hl)
-00922$:
+wave_mix_voice:
         ld hl,#_mix
         ld a,c
         or a
-        jr nz,00930$
+        jr nz,wave_two_effects
         .rept 16
             ld a,(de)
             inc e
             add a,(hl)
             ld (hl+),a
         .endm
-        jp 00970$
-00930$:
+        jp wave_restore_bank
+wave_two_effects:
         .rept 16
             ld a,(de)
             inc e
@@ -153,7 +174,8 @@ void wave_isr(void) __naked {
             rrca
             ld (hl+),a
         .endm
-00940$:
+wave_impact:
+        ; Impact is the last source. No further attenuation is needed.
         ld a,(_hit_bank)
         ld (_rROMB0),a
         ld hl,#_hit_ptr
@@ -161,18 +183,18 @@ void wave_isr(void) __naked {
         ld e,a
         ld d,(hl)
         add a,#16
-        jr nc,00941$
+        jr nc,wave_store_hit
         inc (hl)
-00941$:
+wave_store_hit:
         dec hl
         ld (hl),a
         ld hl,#_hit_left
         ld a,(hl)
         sub #1
         ld (hl+),a
-        jr nc,00942$
+        jr nc,wave_mix_hit
         dec (hl)
-00942$:
+wave_mix_hit:
         ld hl,#_mix
         .rept 16
             ld a,(de)
@@ -180,23 +202,26 @@ void wave_isr(void) __naked {
             add a,(hl)
             ld (hl+),a
         .endm
-00970$:
+wave_restore_bank:
+        ; Restore the bank used by the interrupted code. That may be a temporary
+        ; prediction bank selected in predict.s.
         ld a,(#__current_bank)
         ld (_rROMB0),a
         ld a,#1
         ld (_buffered),a
-        jr 00995$
-00980$:
+        jr wave_return
+wave_drain:
+        ; Let the final packet play for a whole period.
         ld a,(_buffered)
         or a
-        jr z,00990$
+        jr z,wave_silence
         xor a
         ld (_buffered),a
-        jr 00995$
-00990$:
+        jr wave_return
+wave_silence:
         xor a
         ldh (_NR30_REG),a
-00995$:
+wave_return:
         pop hl
         pop de
         pop bc
@@ -204,24 +229,43 @@ void wave_isr(void) __naked {
         reti
     __endasm;
 }
+// clang-format on
+
+/* Publish all three fields together. The interrupt must never pair one effect's address
+ * with another effect's length or bank. A new effect replaces only its own class, allowing
+ * one voice and one impact to overlap. See playSoundEffect in pikavolley.js. */
 void sample(uint8_t id) __critical {
-    if(id>=S_SMASH) {
-        hit_ptr=fx_ptr[id];hit_bank=fx_bank[id];hit_left=fx_length[id];
-    }else{
-        voice_ptr=fx_ptr[id];voice_bank=fx_bank[id];voice_left=fx_length[id];
+    if (id >= S_SMASH) {
+        hit_ptr = fx_ptr[id];
+        hit_bank = fx_bank[id];
+        hit_left = fx_length[id];
+    } else {
+        voice_ptr = fx_ptr[id];
+        voice_bank = fx_bank[id];
+        voice_left = fx_length[id];
     }
 }
 void music(uint8_t enabled) __critical {
-    music_cursor=0;
-    music_enabled=enabled; audio_hold=0;
-    voice_left=hit_left=buffered=0;
+    music_cursor = 0;
+    music_enabled = enabled;
+    audio_hold = 0;
+    voice_left = hit_left = buffered = 0;
 }
-uint8_t audio_busy(void){return voice_left!=0||hit_left!=0||buffered;}
-void init_audio(void){
-    NR52_REG=0x80; NR51_REG=0x44; NR50_REG=0x77;
-    NR32_REG=0x20;NR33_REG=0;
+uint8_t audio_busy(void) {
+    return voice_left != 0 || hit_left != 0 || buffered;
+}
+/* The channel period is $700. The wave timer advances every 2 × (2048 - 1792) = 512
+ * T-cycles. TAC selects 4096 Hz and TMA = $f0 overflows TIMA every 16 increments. Normal
+ * CPU speed on both models keeps these clocks in sync. */
+void init_audio(void) {
+    NR52_REG = 0x80;
+    NR51_REG = 0x44;
+    NR50_REG = 0x77;
+    NR32_REG = 0x20;
+    NR33_REG = 0;
     music(0);
-    TMA_REG=0xf0; TIMA_REG=0xf0;
-    set_interrupts(VBL_IFLAG|TIM_IFLAG);
-    TAC_REG=4;
+    TMA_REG = 0xf0;
+    TIMA_REG = 0xf0;
+    set_interrupts(VBL_IFLAG | TIM_IFLAG);
+    TAC_REG = 4;
 }

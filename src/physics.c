@@ -1,19 +1,37 @@
-/* Adapted from the supplied Kyutae Lee / gorisanson JavaScript physics.
- * The two prediction rules deliberately differ from the actual pillar. */
+/* One tick of PikaPhysics. The names from physics.js and the FUN_ addresses recorded by
+ * Kyutae Lee in revision 6bc096a identify the source of each rule. Game coordinates and
+ * tick counts are independent of display hardware. */
 #include "physics.h"
+#include <stddef.h>
+
+/* The assembly predictor reads two bytes at X and one at Y. Fail at compile time if a
+ * layout change would make those loads unsafe. */
+_Static_assert(offsetof(Ball, x) == 0 && offsetof(Ball, y) == 13, "predict.s: Ball.x / Ball.y");
 #ifdef __SDCC
-#include <gb/gb.h>
+_Static_assert(sizeof(Player) == 15 && sizeof(Ball) == 22 && sizeof(Input) == 3,
+               "Check WRAM layout in tests/cartridge.h");
 #endif
 
 Player left, right;
 Ball ball;
-Input in1,in2;
+Input in1, in2;
 uint16_t rng;
 uint8_t sound, voice_sound, cpu_mask, on_floor;
-static uint8_t valid_land;
-static const uint8_t third[] = {
-    0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7,8,8,8,9,9,9,10,10,10
-};
+static uint8_t landing_known;
+/* floor(abs(ball.x - player.x) / 3). The collision box bounds the index at PLAYER_HALF. A
+ * lookup saves a division on the SM83. */
+static const uint8_t third[] = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4,  4,  5, 5,
+                                5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10};
+/* Integer division by ten on every tick. The SM83 has no divide instruction. A 51-byte
+ * table avoids calling __divuchar. Its final entry selects the special frame in the
+ * original game. */
+static const uint8_t rotation_for_spin[51] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1,
+                                              1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3,
+                                              3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5};
+
+/* This 16-bit xorshift matches the function installed with setCustomRng by
+ * tests/oracle.mjs. Both players share it. Even an extra call for a cloud could
+ * desynchronize the two ends of a cable. */
 static uint16_t random15(void) {
     uint16_t a = rng;
     a ^= (uint16_t)(a << 7);
@@ -21,241 +39,282 @@ static uint16_t random15(void) {
     rng = a ^ (uint16_t)(a << 8);
     return rng >> 1;
 }
-static inline int16_t mag(int16_t v) { return v < 0 ? -v : v; }
-static inline int8_t speed(int8_t v) { return v < 0 ? -v : v; }
+static inline int16_t magnitude(int16_t v) {
+    return v < 0 ? -v : v;
+}
+static inline int8_t horizontal_speed(int8_t v) {
+    return v < 0 ? -v : v;
+}
 
+/* Player and Ball initializeForNewRound. Rotation, trail history and the CPU's waiting
+ * preference survive a serve. Clearing the entire struct would lose them. */
 void serve(uint8_t to_right) {
-    left.x=36; right.x=396;
-    left.y=right.y=244;
-    left.vy=right.vy=left.touch=right.touch=0;
-    left.frame=right.frame=left.state=right.state=0;
-    left.swing=right.swing=1;
-    left.delay=right.delay=0;
-    left.bold=(uint8_t)(random15()%5u);
-    right.bold=(uint8_t)(random15()%5u);
-    ball.x=to_right ? 376 : 56;
-    ball.y=0; ball.vy=1; ball.vx=0;
-    ball.radius=ball.power=valid_land=on_floor=sound=0;
+    left.x = 36;
+    right.x = COURT_WIDTH - 36;
+    left.y = right.y = PLAYER_FLOOR;
+    left.vy = right.vy = left.touch = right.touch = 0;
+    left.frame = right.frame = left.state = right.state = 0;
+    left.swing = right.swing = 1;
+    left.delay = right.delay = 0;
+    left.bold = (uint8_t)(random15() % 5u);
+    right.bold = (uint8_t)(random15() % 5u);
+    ball.x = to_right ? COURT_WIDTH - 56 : 56;
+    ball.y = 0;
+    ball.vy = 1;
+    ball.vx = 0;
+    ball.radius = ball.power = landing_known = on_floor = sound = 0;
 }
 
 void new_match(uint8_t mask, uint16_t seed) {
-    cpu_mask=mask; rng=seed ? seed : 1;
-    left.dive=right.dive=0; left.rest=right.rest=-1;
-    left.ended=right.ended=left.won=right.won=left.stand=right.stand=0;
-    ball.prev=ball.older=ball.fx=ball.fy=ball.land=0;
-    ball.py=ball.oy=ball.spin=ball.rot=0;
+    cpu_mask = mask;
+    rng = seed ? seed : 1;
+    left.dive = right.dive = 0;
+    left.rest = right.rest = -1;
+    left.ended = right.ended = left.won = right.won = left.stand = right.stand = 0;
+    ball.prev = ball.older = ball.fx = ball.fy = ball.land = 0;
+    ball.py = ball.oy = ball.spin = ball.rot = 0;
     serve(0);
 }
 
-#ifdef SIM_TABLES
-extern uint8_t flight_rom[65536];
-#define SWITCH_ROM(b) ((void)0)
-#endif
-/* Shared with the register-based predictor on SM83. */
+/* Scratch space shared with _regular. Assembly runs on a WRAM copy and leaves the actual
+ * ball untouched. */
 int16_t px, pv;
 int8_t dx;
 uint8_t py, power_path;
 static uint16_t budget;
 
-/* Power search has just four horizontal velocities. Jump directly to
- * the first possible descending contact, then test at most 12 positions
- * before landing. In the lookup domain every reflected path has a finite
- * solution, verified by tools/flight.mjs. A sentinel requests the scalar path. */
+/* The cartridge tries six shots in _six. A desktop build can use the same tables with
+ * SIM_TABLES or evaluate every step in C. */
 #ifdef __SDCC
-int16_t fast_shot(int8_t vx, int16_t vy);
 int16_t regular(void);
 #elif defined(SIM_TABLES)
-#ifdef SIM_TABLES
-extern uint8_t shot_rom[524288];
-#endif
-static int16_t fast_shot(int8_t vx, int16_t vy){
-    uint8_t y=ball.y, n=0, bank, k, v;
-    uint16_t x=ball.x, pos;
-    const uint8_t *page;
-    const uint16_t *path;
-    if(vy < -80 || vy>78 || (vy&1)) return -1;
-    k=(uint8_t)((vy+80)>>1);bank=4;
-    while(k>=20){++bank;k-=20;}
-#ifdef SIM_TABLES
-    page=flight_rom+(bank-4)*16384+(((uint16_t)k<<8)+y)*3u;
-#else
-    SWITCH_ROM(bank);
-    page=(const uint8_t *)(0x4000u+(((uint16_t)k<<8)+y)*3u);
-#endif
-    n=page[0];y=page[1];v=page[2];
-    k=speed(vx)==10?0:8;
-    bank=56+(k>>1)+(x>>7);
-#ifdef SIM_TABLES
-    path=(const uint16_t*)(shot_rom+((uint32_t)(bank-32)<<14)+((x&127u)<<7));
-#else
-    SWITCH_ROM(bank);
-    path=(const uint16_t*)(0x4000u+((x&127u)<<7));
-#endif
-    path+=n;
-    if(y==255) return path[-1]&511;
-    for(;;){
-        pos=*path++;
-        x=pos&511;
-        if(x>=192 && x<=240) {
-            if(v>24) return -1;
-            bank=31+v;
-            uint16_t off=((uint16_t)k<<10) | ((pos&512)<<3) | ((x-192)*80u+y-177);
-#ifdef SIM_TABLES
-            page=shot_rom+((uint32_t)(bank-32)<<14)+off;
-#else
-            SWITCH_ROM(bank);
-            page=(const uint8_t *)(0x4000u+off);
-#endif
-            return (int16_t)x+(int8_t)*page*10;
-        }
-        if((uint16_t)y+v>252) return x;
-        y+=v++;
-    }
-}
+int16_t fast_shot(int8_t vx, int16_t vy);
 #endif
 
-
-int16_t predict(int8_t vx,int16_t vy,uint8_t smash) {
+/* calculateExpectedLandingPointXFor (FUN_004031b0) and expectedLandingPointXWhenPowerHit
+ * (FUN_00402870).
+ *
+ * Simulate just the ball, without player contacts. For x = 192..240 and y > 176 there are
+ * THREE net rules. A top hit reverses descent. A side hit pushes X away from the net. Test
+ * the position before moving.
+ *
+ *                           177..191     192      193..252
+ *    advance_ball              top       top        side
+ *    predict(..., 0)           top       side       side
+ *    predict(..., 1)           top       top        top
+ *
+ * Unifying these rules would remove the original CPU's mistakes. This scalar
+ * implementation also specifies what _regular in predict.s must compute. */
+int16_t predict(int8_t vx, int16_t vy, uint8_t smash) {
     int16_t t;
 #ifdef SIM_TABLES
-    if(smash) {
-        t=fast_shot(vx,vy);
-        SWITCH_ROM(1);
-        if(t>=0)return t;
+    if (smash) {
+        t = fast_shot(vx, vy);
+        if (t >= 0) {
+            return t;
+        }
     }
 #endif
-    px=ball.x;py=ball.y;pv=vy;dx=vx;
+    px = ball.x;
+    py = ball.y;
+    pv = vy;
+    dx = vx;
 #ifdef __SDCC
-    power_path=smash;
-    if(vy>=-127 && vy<=127)return regular();
+    power_path = smash;
+    /* _regular holds vy in a signed 8-bit register. */
+    if (vy >= -127 && vy <= 127) {
+        return regular();
+    }
 #endif
-    budget=1000;
-    for(;;) {
-        t=px+dx;
-        if(t<20 || t>432) dx=-dx;
-        if(py+pv<0) pv=1;
-        if(px>=192 && px<=240 && py>176) {
-            if(smash || py<192) {
-                if(pv>0) pv=-pv;
-            } else dx=px<216 ? -speed(dx) : speed(dx);
+    budget = PREDICTION_LIMIT;
+    for (;;) {
+        t = px + dx;
+        if (t < BALL_RADIUS || t > COURT_WIDTH) {
+            dx = -dx;
         }
-        t=py+pv;
-        if(t>252 || !--budget) return px;
-        py=(uint8_t)t;
-        px+=dx; ++pv;
+        if (py + pv < 0) {
+            pv = 1;
+        }
+        if (px >= NET_LEFT && px <= NET_RIGHT && py > NET_TOP) {
+            if (smash || py < NET_RIM) {
+                if (pv > 0) {
+                    pv = -pv;
+                }
+            } else {
+                dx = px < NET_X ? -horizontal_speed(dx) : horizontal_speed(dx);
+            }
+        }
+        t = py + pv;
+        if (t > BALL_FLOOR || !--budget) {
+            return px;
+        }
+        py = (uint8_t)t;
+        px += dx;
+        ++pv;
     }
 }
 
-static void world(void) {
+/* processCollisionBetweenBallAndWorldAndSetBallPosition (FUN_00402dc0). The walls are
+ * asymmetric. The center can reach 432 on the right, leaving part of the drawing off
+ * screen. */
+static void advance_ball(void) {
     int16_t t;
     int8_t spin;
-    on_floor=0;
-    ball.older=ball.prev; ball.oy=ball.py;
-    ball.prev=ball.x; ball.py=ball.y;
-    spin=ball.spin+ball.vx/2;
-    if(spin<0) spin+=50;
-    else if(spin>50) spin-=50;
-    ball.spin=(uint8_t)spin;
-    ball.rot=(uint8_t)spin/10u;
-    t=ball.x+ball.vx;
-    if(t<20 || t>432) ball.vx=-ball.vx;
-    if(ball.y+ball.vy<0) ball.vy=1;
-    if(ball.x>=192 && ball.x<=240 && ball.y>176) {
-        if(ball.y==192) valid_land=0;
-        if(ball.y<=192) {
-            if(ball.vy>0) ball.vy=-ball.vy;
-        } else ball.vx=ball.x<216 ? -speed(ball.vx) : speed(ball.vx);
+    on_floor = 0;
+    ball.older = ball.prev;
+    ball.oy = ball.py;
+    ball.prev = ball.x;
+    ball.py = ball.y;
+    /* Signed division truncates towards zero. Keeping 50 even across a serve reproduces
+     * the hyper frame from view.js. Using spin % 50 would remove that sixth frame. */
+    spin = ball.spin + ball.vx / 2;
+    if (spin < 0) {
+        spin += 50;
+    } else if (spin > 50) {
+        spin -= 50;
     }
-    t=ball.y+ball.vy;
-    if(t>252) {
-        sound=S_FLOOR; on_floor=1; valid_land=0;
-        ball.vy=-ball.vy; ball.y=252;
-        ball.fx=ball.x; ball.fy=272; ball.radius=20;
+    ball.spin = (uint8_t)spin;
+    ball.rot = rotation_for_spin[ball.spin];
+    t = ball.x + ball.vx;
+    if (t < BALL_RADIUS || t > COURT_WIDTH) {
+        ball.vx = -ball.vx;
+    }
+    if (ball.y + ball.vy < 0) {
+        ball.vy = 1;
+    }
+    if (ball.x >= NET_LEFT && ball.x <= NET_RIGHT && ball.y > NET_TOP) {
+        if (ball.y == NET_RIM) {
+            landing_known = 0;
+        }
+        if (ball.y <= NET_RIM) {
+            if (ball.vy > 0) {
+                ball.vy = -ball.vy;
+            }
+        } else {
+            ball.vx = ball.x < NET_X ? -horizontal_speed(ball.vx) : horizontal_speed(ball.vx);
+        }
+    }
+    t = ball.y + ball.vy;
+    /* A ground hit stops horizontal travel at the current X. Save it before processing
+     * player contacts on this same tick. */
+    if (t > BALL_FLOOR) {
+        sound = S_FLOOR;
+        on_floor = 1;
+        landing_known = 0;
+        ball.vy = -ball.vy;
+        ball.y = BALL_FLOOR;
+        ball.fx = ball.x;
+        ball.fy = BALL_FLOOR + BALL_RADIUS;
+        ball.radius = BALL_RADIUS;
         return;
     }
-    ball.y=(uint8_t)t; ball.x+=ball.vx; ++ball.vy;
+    ball.y = (uint8_t)t;
+    ball.x += ball.vx;
+    ++ball.vy;
 }
 
 #ifdef __SDCC
+/* decideWhetherInputPowerHit (FUN_00402630). Place the common operands in WRAM once so
+ * _six can reuse them for all six trials. A result of -1 from _fast_shot requests the
+ * scalar path when a shot falls outside the table domain. */
 int16_t trial_v, rival_x;
-int8_t trial_y,trial_x,trial_dir;
+int8_t trial_y, trial_x, trial_dir;
 uint8_t trial_side;
 uint8_t six(void);
 int16_t fallback_shot(void) {
-    int8_t v=trial_x?20:10;
-    return predict(ball.x>=216?-v:v,trial_y? (trial_y<0?-trial_v:trial_v):0,1);
+    int8_t v = trial_x ? 20 : 10;
+    return predict(ball.x >= NET_X ? -v : v, trial_y ? (trial_y < 0 ? -trial_v : trial_v) : 0, 1);
 }
-static uint8_t best_hit(Player *p, const Player *op, Input *u,uint8_t side) {
-    trial_v=mag(ball.vy)*2;
-    rival_x=op->x;
-    trial_dir=(random15()&1) ? 1 : -1;
-    trial_side=side;
-    if(!six())return 0;
-    u->hit=1; u->x=trial_x;
-    u->y=mag(op->x-p->x)<80?-1:trial_y;
+static uint8_t best_hit(Player *player, const Player *opponent, Input *input, uint8_t side) {
+    trial_v = magnitude(ball.vy) * 2;
+    rival_x = opponent->x;
+    trial_dir = (random15() & 1) ? 1 : -1;
+    trial_side = side;
+    if (!six()) {
+        return 0;
+    }
+    input->hit = 1;
+    input->x = trial_x;
+    input->y = magnitude(opponent->x - player->x) < 80 ? -1 : trial_y;
     return 1;
 }
 #else
-static uint8_t best_hit(Player *p, const Player *op, Input *u,uint8_t side) {
-    /* Hoist the several full-width operands shared by all six trials. */
-    static uint16_t rival,target;
-    static int16_t vertical,trial;
-    static int8_t dir,v,y;
-    static uint8_t j,wide;
-    rival=(uint16_t)op->x;
-    vertical=mag(ball.vy)*2;
-    dir=(random15()&1) ? -1 : 1;
-    wide=1;
-    do{
-        v=wide?20:10;
-        if(ball.x>=216)v=-v;
-        y=-dir;
-        for(j=0;j!=3;j++) {
-            trial=!y?0:(y<0?-vertical:vertical);
-            target=predict(v,trial,1);
-            /* All landings are in [20,432]. Hence the JS bounds for
-             * 0/216 and 216/648 reduce to these two comparisons. */
-            if((side?target<=216:target>=216) && (uint16_t)(target+64u-rival)>128u) {
-                u->x=wide;
-                u->y=mag(op->x-p->x)<80 ? -1 : y;
-                u->hit=1;return 1;
-            }
-            y+=dir;
+static uint8_t best_hit(Player *player, const Player *opponent, Input *input, uint8_t side) {
+    /* Test speed 20 first, then 10. A single coin toss determines which vertical direction
+     * starts both groups of three. Accept the first good shot. */
+    int16_t rival, target;
+    int16_t vertical, trial;
+    int8_t dir, v, y;
+    uint8_t j, wide;
+    rival = opponent->x;
+    vertical = magnitude(ball.vy) * 2;
+    dir = (random15() & 1) ? -1 : 1;
+    wide = 1;
+    do {
+        v = wide ? 20 : 10;
+        if (ball.x >= NET_X) {
+            v = -v;
         }
-    }while(wide--);
+        y = -dir;
+        for (j = 0; j != 3; j++) {
+            trial = !y ? 0 : (y < 0 ? -vertical : vertical);
+            target = predict(v, trial, 1);
+            /* Landings are in [20,432]. The comparisons against 0 and 648 in the reference
+             * can never succeed here. */
+            if ((side ? target <= NET_X : target >= NET_X) &&
+                magnitude(target - rival) > 2 * PLAYER_HALF) {
+                input->x = wide;
+                input->y = magnitude(opponent->x - player->x) < 80 ? -1 : y;
+                input->hit = 1;
+                return 1;
+            }
+            y += dir;
+        }
+    } while (wide--);
     return 0;
 }
 
 #endif
 
+/* Instantiating the rules twice lets SDCC resolve player addresses and each half's bounds
+ * at compile time. */
 #define side 0
-#define p (&left)
-#define u (&in1)
-#define op (&right)
+#define player (&left)
+#define input (&in1)
+#define opponent (&right)
 #define DECIDE decide_left
 #define MOVE move_left
 #define CONTACT contact_left
 #include "player.inc"
 
 #define side 1
-#define p (&right)
-#define u (&in2)
-#define op (&left)
+#define player (&right)
+#define input (&in2)
+#define opponent (&left)
 #define DECIDE decide_right
 #define MOVE move_right
 #define CONTACT contact_right
 #include "player.inc"
 
 void step(void) {
-    voice_sound=sound=0;
-    world();
-    /* Both decisions see the same ball. The second sees the moved P1.
-     * Between contacts a suffix of the same prediction has the same end,
-     * except at the intentional 192 boundary handled by world(). */
-    if(!valid_land) { ball.land=predict(ball.vx,ball.vy,0);valid_land=1; }
-    if(cpu_mask & 1) decide_left();
+    voice_sound = sound = 0;
+    advance_ball();
+    /* As long as the ball follows the suffix of the predicted path its landing position
+     * stays the same. Invalidate the cache at a serve, at y=192 on the net and at the
+     * floor. A new hit replaces the prediction immediately. */
+    if (!landing_known) {
+        ball.land = predict(ball.vx, ball.vy, 0);
+        landing_known = 1;
+    }
+    /* physicsEngine (FUN_00403dd0). P2 sees P1's new position. Both decide before either
+     * touches the ball. Reordering these calls changes the AI. */
+    if (cpu_mask & CPU_LEFT) {
+        decide_left();
+    }
     move_left();
-    if(cpu_mask & 2) decide_right();
+    if (cpu_mask & CPU_RIGHT) {
+        decide_right();
+    }
     move_right();
     contact_left();
     contact_right();

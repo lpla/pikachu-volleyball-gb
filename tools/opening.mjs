@@ -1,137 +1,254 @@
-// Cartridge animation compiler. The LCD can select $8000 and $9000 banks
-// with one bit. Both pages share the 128 tiles beginning at $8800.
-export function opening({board,put,rect,copy,reduce,tile,index,bank,pattern,define,data,label,pal,write}){
-    const tileset=bank();
-    const ink=(img,x,y,text,c,step=6)=>{
-        for(let i=0;i<text.length;i++)label(img,x+i*step,y,text[i],c)
-    };
-    const green=reduce('sitting_pikachu',40,40,'sit-bg');
-    const order=board(20,18),colors=board(20,18);
-    for(let y=0;y<18;y++)for(let x=0;x<20;x++){
-        order[y][x]=x%5+(y%5)*5;
-        if(x<7&&y<7){order[y][x]=25+y*7+x;colors[y][x]=1}
-        if(x>=7&&y>=4&&y<8){order[y][x]=74+(y-4)*13+x-7;colors[y][x]=2}
+// Two switchable tile regions for animation, a third shared by static text. See
+// present_page in src/front.c and the copy in src/pages.c.
+import { writeFileSync as write } from 'node:fs';
+import { board, put, rect, copy, label, tile, bank, index, pal, fade } from './tiles.mjs';
+import { menuColors } from './palettes.mjs';
+import { PAGE_BYTES, TITLE_PAGES } from './layout.mjs';
+
+import { originalLettering, wordmark, badge, subtitle } from './lettering.mjs';
+
+export function opening(reduce, { data, define }) {
+  const tileset = bank();
+  const ink = (img, x, y, text, c, step = 6) => {
+    for (let i = 0; i < text.length; i++) label(img, x + i * step, y, text[i], c);
+  };
+  const green = reduce('sitting_pikachu', 40, 40, 'sit-bg');
+  const order = board(20, 18),
+    colors = board(20, 18);
+  for (let y = 0; y < 18; y++)
+    for (let x = 0; x < 20; x++) {
+      order[y][x] = (x % 5) + (y % 5) * 5;
+      if (x < 7 && y < 7) {
+        order[y][x] = 25 + y * 7 + x;
+        colors[y][x] = 1;
+      }
+      if (x >= 7 && y >= 4 && y < 8) {
+        order[y][x] = 74 + (y - 4) * 13 + x - 7;
+        colors[y][x] = 2;
+      }
     }
-    // Fit each tile of the multicolour publisher mark to a CGB palette.
-    // The four luminance slots also form the monochrome version.
-    const mp=pal('fff8eb f6a8cc bd24ad 000000  fff8ef ffc660 da4533 000000  ffffff 8def98 11b238 000000  fffaff 73dfea 217eeb 000000  fffaff a7a9ff 6a2ac5 000000  fffaff c7babe 706673 000000');
-    const original=reduce('messages/ja/mark',40,48,'rgb');
-    const stampColors=[],stampTiles=[];
-    for(let n=0;n<36;n++){
-        const sx=8*(n%6)-4,sy=8*(n/6|0);
-        let best=Infinity,choice=0,grid;
-        for(let p=0;p<mp.length;p+=4){
-            const im=board(8,8,3);
-            let loss=0;
-            for(let y=0;y<8;y++)for(let x=0;x<8;x++){
-                const v=original[sy+y][sx+x];
-                if(!v)continue;
-                let least=Infinity;
-                for(let k=0;k<4;k++){
-                    const val=mp[p+k];
-                    const err=v.reduce((s,c,i)=>s+(c-((val>>(5*i))&31)*8)**2,0);
-                    if(err<least){least=err;im[y][x]=k}
-                }
-                loss+=least;
+  // Pick the palette with the lowest squared RGB error for each tile. Sort the four slots
+  // by brightness so DMG can use the same patterns.
+  const mp = pal(
+    'fff8eb f6a8cc bd24ad 000000  fff8ef ffc660 da4533 000000  ffffff 8def98 11b238 000000  fffaff 73dfea 217eeb 000000  fffaff a7a9ff 6a2ac5 000000  fffaff c7babe 706673 000000',
+  );
+  const original = reduce('messages/ja/mark', 40, 48, 'rgb');
+  const stampColors = [],
+    stampTiles = [];
+  for (let n = 0; n < 36; n++) {
+    const sx = 8 * (n % 6) - 4,
+      sy = 8 * ((n / 6) | 0);
+    let best = Infinity,
+      choice = 0,
+      grid;
+    for (let p = 0; p < mp.length; p += 4) {
+      const im = board(8, 8, 3);
+      let loss = 0;
+      for (let y = 0; y < 8; y++)
+        for (let x = 0; x < 8; x++) {
+          const v = original[sy + y][sx + x];
+          if (!v) continue;
+          let least = Infinity;
+          for (let k = 0; k < 4; k++) {
+            const val = mp[p + k];
+            const err = v.reduce((s, c, i) => s + (c - ((val >> (5 * i)) & 31) * 8) ** 2, 0);
+            if (err < least) {
+              least = err;
+              im[y][x] = k;
             }
-            if(loss<best){best=loss;choice=p/4;grid=im}
+          }
+          loss += least;
         }
-        stampColors.push(choice);
-        stampTiles.push(tile(grid,0,0));
+      if (loss < best) {
+        best = loss;
+        choice = p / 4;
+        grid = im;
+      }
     }
-    data('mark_tiles',stampTiles);data('mark_colors',stampColors);
-    const copyBlock=(x,y,b,p)=>{
-        const ids=index(b,tileset).map(t=>t+128);
-        for(let j=0;j<b.length/8;j++)for(let i=0;i<b[0].length/8;i++){
-            order[y+j][x+i]=ids[j*b[0].length/8+i];
-            colors[y+j][x+i]=p;
-        }
-    };
-    const credit=board(160,8,3);
-    ink(credit,5,0,'1997 SACHI SOFT/SAWAYAKAN',0,6);
-    copyBlock(0,15,credit,3);
-    data('opening_map',order);data('opening_attr',colors);
-    // Title and credit inks stay independent of the scrolling pattern.
-    const tag=board(88,16,3);
-    copy(tag,reduce('messages/ja/pokemon',82,13,'subtitle'),3,1);
-    copyBlock(8,2,tag,4);
-    const info=board(160,8,3);
-    ink(info,23,0,'SELECT',1);
-    ink(info,70,0,'OPCIONES',0);
-    ink(info,8,0,'>',1);ink(info,145,0,'<',1);
-    copyBlock(0,17,info,5);
-    const menuBtn=(which,big)=>{
-        const wide=big?80:64;
-        const line=board(wide,16,3);
-        const t=which?'2P LINK':'1P CPU';
-        const textWidth=6*t.length-1,tx=((wide-textWidth)>>1);
-        for(let y=0;y<16;y++){
-            const l=y<3?3-y:y>12?y-12:0;
-            rect(line,l,y,wide-2*l,1,big?1:3)
-        }
-        if(big){
-            for(let x=4;x<wide-4;x++){line[0][x]=0;line[15][x]=2}
-            for(let j=0;j<7;j++){
-                rect(line,6,5+j,1+Math.min(j,6-j),1,0);
-                rect(line,wide-7-Math.min(j,6-j),5+j,1+Math.min(j,6-j),1,0)
-            }
-        }
-        ink(line,tx+1,6,t,big?3:2);ink(line,tx,5,t,0);
-        return line;
-    };
-    const m1=menuBtn(0,true),m2=menuBtn(1,true),s1=menuBtn(0,false),s2=menuBtn(1,false);
-    copyBlock(5,9,m1,6);copyBlock(6,11,s2,7);
-    data('front_map',order);data('front_attr',colors);
-    const b0=index(s1,tileset),b1=index(m2,tileset);
-    const bg=(x,y)=>x%5+(y%5)*5;
-    data('second_map',[bg(5,9),...b0.slice(0,8).map(x=>x+128),bg(14,9),bg(5,10),...b0.slice(8).map(x=>x+128),bg(14,10),...b1.map(x=>x+128)]);
-    data('second_attr',[...[0,7,7,7,7,7,7,7,7,0,0,7,7,7,7,7,7,7,7,0],...Array(20).fill(6)]);
-    if(tileset.tiles.length>128)throw Error('title tiles '+tileset.tiles.length);
-    define('SHARED_TILES',tileset.tiles.length);
-    data('common_tiles',tileset.tiles);
-    const palettes=pal('fafd71 a9ae1c 289432 123c1a  fff738 f12615 289432 123c1a  ffed16 a9ae1c 289432 123c1a  fbf8e6 8dd6a3 2c6340 0b201f  20eeed 79ffb1 023131 113c25  fffee4 ffc755 3a6545 0d2f27 fff7bd e92d19 9a150f 361622  fff7c3 3ac851 922926 102f22');
-    const fade=(a,k)=>a.map(c=>[0,5,10].reduce((v,b)=>v|(Math.round((c>>b&31)*k/16)<<b),0));
-    data('logo_ramp',Array.from({length:17},(_,i)=>fade(mp,i)),'uint16_t');
-    const settings=pal('ffe329 fffde3 f68b27 111738  6cf5ed fffeff 58bfe2 111738  ffe62c ffffff f74745 111738  fffbe1 ffef83 3e59ab 111738   ffd935 6cceef 85bee3 111738  ffdb49 ffeeaa 327cdf 111738  e4f7ff 62cfe7 3676c9 111738');
-    data('settings_ramp',Array.from({length:17},(_,i)=>fade(settings,i)),'uint16_t');
-    data('intro_ramp',Array.from({length:56},(_,i)=>palettes.slice(0,16).map((c,k)=>
-        fade([c],Math.min(16,Math.max(0,i-(k<12&&(k%4>=2||k===1||k===9)?30:0))*16/25))[0])),'uint16_t');
-    data('front_ramp',Array.from({length:17},(_,i)=>fade(palettes,i)),'uint16_t');
-    const buf=Buffer.alloc(432*2048);
-    const pulse=[20,22,25,27,30,27,25,22,20];
-    const variants=new Map();
-    function stamp(a,id,w,h,x0,y0,style){
-        const k=id+'-'+w;
-        let art=variants.get(k);
-        if(!art)variants.set(k,art=reduce(id,w,h,style));
-        for(let j=0;j<h;j++)for(let i=0;i<w;i++){
-            let c=art[j][i];if(c===4)continue;
-            const x=x0+i,y=y0+j;
-            put(a,x+1,y+1,3);
-            if(style!=='emblem'){put(a,x-1,y,3);put(a,x,y-1,3);}
-        }
-        copy(a,style==='emblem'?art:art.map(r=>r.map(c=>c===1?3:c)),x0,y0,4)
+    stampColors.push(choice);
+    stampTiles.push(tile(grid, 0, 0));
+  }
+  data('mark_tiles', stampTiles);
+  data('mark_colors', stampColors);
+  const copyBlock = (x, y, b, p) => {
+    const ids = index(b, tileset).map((t) => t + 128);
+    for (let j = 0; j < b.length / 8; j++)
+      for (let i = 0; i < b[0].length / 8; i++) {
+        order[y + j][x + i] = ids[(j * b[0].length) / 8 + i];
+        colors[y + j][x + i] = p;
+      }
+  };
+  const credit = board(160, 8, 3);
+  ink(credit, 5, 0, '1997 SACHI SOFT/SAWAYAKAN', 0, 6);
+  copyBlock(0, 15, credit, 3);
+  data('opening_map', order);
+  data('opening_attr', colors);
+  // The lettering stays fixed while the mosaic scrolls.
+  const tag = board(88, 16, 3);
+  if (originalLettering) copy(tag, reduce('messages/ja/pokemon', 82, 13, 'subtitle'), 3, 1);
+  else copy(tag, subtitle(), 0, 0);
+  copyBlock(8, 2, tag, 4);
+  const info = board(160, 8, 3);
+  ink(info, 36, 0, 'SELECT', 1);
+  ink(info, 82, 0, 'OPTIONS', 0);
+  ink(info, 8, 0, '>', 1);
+  ink(info, 145, 0, '<', 1);
+  copyBlock(0, 17, info, 5);
+  const menuBtn = (which, big) => {
+    const wide = big ? 80 : 64;
+    const line = board(wide, 16, 3);
+    const t = which ? '2P LINK' : '1P CPU';
+    const textWidth = 6 * t.length - 1,
+      tx = (wide - textWidth) >> 1;
+    for (let y = 0; y < 16; y++) {
+      const l = y < 3 ? 3 - y : y > 12 ? y - 12 : 0;
+      rect(line, l, y, wide - 2 * l, 1, big ? 1 : 3);
     }
-    for(let f=0;f<432;f++){
-        const d=Math.round((f+1)*7/9)%40;
-        const section=(x,y,w,h)=>board(w,h).map((r,j)=>r.map((empty,i)=>{
-            if(f<=30)return 3;
-            const v=green[(y+j+d)%40][(x+i+d)%40];
-            return v===1&&w!==40?2:v;
-        }));
-        const a=section(0,0,40,40),b=section(0,0,56,56),c=section(56,32,104,32);
-        const w=Math.round((f<30?f:pulse[(f+1)%9])*56/30);
-        if(w)stamp(b,'messages/ja/fight',w,w,28-(w>>1),28-(w>>1),'emblem');
-        if(f>30){
-            let t=f<=44?Math.round((195-15*(f-30))*10/27):0;
-            let u=f<=44||f>71?102:Math.round((f<=55?200-(f-44)*15:40+(f-55)*15)*10/27);
-            stamp(c,'messages/ja/pikachu_volleyball',u,30,t,1,'logotype');
-        }
-        let offset=f*2048;
-        for(const v of [a,b,c])for(let y=0;y<v.length;y+=8)for(let x=0;x<v[0].length;x+=8){
-            buf.set(tile(v,x,y),offset);offset+=16;
-        }
-        if(offset!==f*2048+126*16)throw Error('opening page size');
+    if (big) {
+      for (let x = 4; x < wide - 4; x++) {
+        line[0][x] = 0;
+        line[15][x] = 2;
+      }
+      for (let j = 0; j < 7; j++) {
+        rect(line, 6, 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
+        rect(line, wide - 7 - Math.min(j, 6 - j), 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
+      }
     }
-    write('build/opening.bin',buf);
+    ink(line, tx + 1, 6, t, big ? 3 : 2);
+    ink(line, tx, 5, t, 0);
+    return line;
+  };
+  const m1 = menuBtn(0, true),
+    m2 = menuBtn(1, true),
+    s1 = menuBtn(0, false),
+    s2 = menuBtn(1, false);
+  copyBlock(5, 9, m1, 6);
+  copyBlock(6, 11, s2, 7);
+  data('front_map', order);
+  data('front_attr', colors);
+  const b0 = index(s1, tileset),
+    b1 = index(m2, tileset);
+  const bg = (x, y) => (x % 5) + (y % 5) * 5;
+  data('second_map', [
+    bg(5, 9),
+    ...b0.slice(0, 8).map((x) => x + 128),
+    bg(14, 9),
+    bg(5, 10),
+    ...b0.slice(8).map((x) => x + 128),
+    bg(14, 10),
+    ...b1.map((x) => x + 128),
+  ]);
+  data('second_attr', [
+    ...[0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0],
+    ...Array(20).fill(6),
+  ]);
+  if (tileset.tiles.length > 128) throw Error('title tiles ' + tileset.tiles.length);
+  define('SHARED_TILES', tileset.tiles.length);
+  data('common_tiles', tileset.tiles);
+  const palettes = pal(
+    'fafd71 a9ae1c 289432 123c1a  fff738 f12615 289432 123c1a  ffed16 a9ae1c 289432 123c1a  fbf8e6 8dd6a3 2c6340 0b201f  20eeed 79ffb1 023131 113c25  fffee4 ffc755 3a6545 0d2f27 fff7bd e92d19 9a150f 361622  fff7c3 3ac851 922926 102f22',
+  );
+  data(
+    'logo_ramp',
+    Array.from({ length: 17 }, (_, i) => fade(mp, i)),
+    'uint16_t',
+  );
+  data(
+    'settings_ramp',
+    Array.from({ length: 17 }, (_, i) => fade(menuColors, i)),
+    'uint16_t',
+  );
+  data(
+    'intro_ramp',
+    Array.from({ length: 56 }, (_, i) =>
+      palettes
+        .slice(0, 16)
+        .map(
+          (c, k) =>
+            fade(
+              [c],
+              Math.min(
+                16,
+                (Math.max(0, i - (k < 12 && (k % 4 >= 2 || k === 1 || k === 9) ? 30 : 0)) * 16) /
+                  25,
+              ),
+            )[0],
+        ),
+    ),
+    'uint16_t',
+  );
+  data(
+    'front_ramp',
+    Array.from({ length: 17 }, (_, i) => fade(palettes, i)),
+    'uint16_t',
+  );
+  // The loop starts at page 72. Its 360 pages let the 40-pixel mosaic and nine-step pulse
+  // wrap together without a jump.
+  const buf = Buffer.alloc(TITLE_PAGES * PAGE_BYTES);
+  const pulse = [20, 22, 25, 27, 30, 27, 25, 22, 20];
+  const variants = new Map();
+  function stamp(a, id, w, h, x0, y0, style) {
+    const k = id + '-' + w;
+    let art = variants.get(k);
+    if (!art) {
+      if (originalLettering) art = reduce(id, w, h, style);
+      else art = style === 'emblem' ? badge(reduce, w, h) : wordmark(w, h);
+      variants.set(k, art);
+    }
+    for (let j = 0; j < h; j++)
+      for (let i = 0; i < w; i++) {
+        let c = art[j][i];
+        if (c === 4) continue;
+        const x = x0 + i,
+          y = y0 + j;
+        put(a, x + 1, y + 1, 3);
+        if (style !== 'emblem') {
+          if (!originalLettering) {
+            put(a, x + 1, y, 3);
+            put(a, x, y + 1, 3);
+            put(a, x - 1, y + 1, 3);
+            put(a, x + 1, y - 1, 3);
+            put(a, x - 1, y - 1, 3);
+          }
+          put(a, x - 1, y, 3);
+          put(a, x, y - 1, 3);
+        }
+      }
+    copy(a, style === 'emblem' ? art : art.map((r) => r.map((c) => (c === 1 ? 3 : c))), x0, y0, 4);
+  }
+  for (let f = 0; f < TITLE_PAGES; f++) {
+    const d = Math.round(((f + 1) * 7) / 9) % 40;
+    const section = (x, y, w, h) =>
+      board(w, h).map((r, j) =>
+        r.map((empty, i) => {
+          if (f <= 30) return 3;
+          const v = green[(y + j + d) % 40][(x + i + d) % 40];
+          return v === 1 && w !== 40 ? 2 : v;
+        }),
+      );
+    // A 5×5 mosaic, a 7×7 burst and a 13×4 title take 126 tiles. Both pages use the same
+    // map indices.
+    const a = section(0, 0, 40, 40),
+      b = section(0, 0, 56, 56),
+      c = section(56, 32, 104, 32);
+    const w = Math.round(((f < 30 ? f : pulse[(f + 1) % 9]) * 56) / 30);
+    if (w) stamp(b, 'messages/ja/fight', w, w, 28 - (w >> 1), 28 - (w >> 1), 'emblem');
+    if (f > 30) {
+      let t = f <= 44 ? Math.round(((195 - 15 * (f - 30)) * 10) / 27) : 0;
+      let u =
+        f <= 44 || f > 71
+          ? 102
+          : Math.round(((f <= 55 ? 200 - (f - 44) * 15 : 40 + (f - 55) * 15) * 10) / 27);
+      stamp(c, 'messages/ja/pikachu_volleyball', u, 30, t, 1, 'logotype');
+    }
+    let offset = f * PAGE_BYTES;
+    for (const v of [a, b, c])
+      for (let y = 0; y < v.length; y += 8)
+        for (let x = 0; x < v[0].length; x += 8) {
+          buf.set(tile(v, x, y), offset);
+          offset += 16;
+        }
+    if (offset !== f * PAGE_BYTES + 126 * 16) throw Error('opening page size');
+  }
+  write('build/opening.bin', buf);
 }

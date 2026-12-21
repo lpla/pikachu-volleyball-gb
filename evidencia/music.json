@@ -1,9 +1,0 @@
-{
-  "model": "DMG-B",
-  "rate": 32768,
-  "seconds": 6,
-  "start_sample": 25952,
-  "correlation": 0.8886244198140765,
-  "correlation_3700_hz": 0.9456883228577381,
-  "peak_i16": 4447
-}

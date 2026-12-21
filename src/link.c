@@ -1,90 +1,173 @@
 #include <gb/gb.h>
 #include "link.h"
+#include "game.h"
 
-/* J1 supplies the clock. Each side latches its next input after an exchange,
- * so the same command pair is simulated even when the LCDs are out of phase.
- * No interrupt or link clock is required to exit on a disconnected unit. */
-extern uint8_t hz,goal,pad,held,pending;
-uint8_t link_role,link_status,pad2;
-static uint8_t outgoing,timeout,handshake_delay;
-static void listen(uint8_t b){
-    SB_REG=b;
-    SC_REG=0x80;
+/* Each peer shifts one byte out as it shifts another in. At 8192 bits/s this takes 4096
+ * T-cycles. P1 uses the internal clock and can finish even with no cable. P2 checks SC on
+ * the next refresh and never spins waiting for an external clock.
+ *
+ *   P1                   P2       Meaning
+ *   1101 rrpp    <-->    5a       Rate index rr and score index pp
+ *   c3           <-->    a6       Acknowledge and start
+ *   01sb dddd    <-->    01sb dddd    Start, smash, four directions
+ *
+ * Both sides simulate the pair just exchanged. The newly sampled command goes into the
+ * NEXT byte. One tick of latency lets the LCDs start out of phase. */
+enum {
+    OFFER_HEADER = 0xd0,
+    PEER_HELLO = 0x5a,
+    START_PAIR = 0xc3,
+    PEER_ACK = 0xa6,
+    INPUT_HEADER = 0x40,
+    INPUT_MASK = 0xc0,
+    HIT_BIT = 16,
+    START_BIT = 32,
+    DIRECTIONS = 15,
+    RETRY_REFRESHES = 120,
+    TIMEOUT_REFRESHES = 90
+};
+uint8_t link_role, link_status, pad2;
+static uint8_t outgoing, timeout, handshake_delay;
+static void listen(uint8_t b) {
+    SB_REG = b;
+    SC_REG = SIOF_XFER_START | SIOF_CLOCK_EXT;
 }
 static uint8_t send(uint8_t b) {
-    SB_REG=b;
-    SC_REG=0x81;
-    while(SC_REG&0x80){}   /* internal clock, also completes without a cable */
+    SB_REG = b;
+    SC_REG = SIOF_XFER_START | SIOF_CLOCK_INT;
+    while (SC_REG & SIOF_XFER_START) {
+    }
     return SB_REG;
 }
-void link_stop(void){
-    SC_REG=link_status=link_role=0;
+void link_stop(void) {
+    SC_REG = 0;
+    link_status = OFFLINE;
+    link_role = NO_LINK;
 }
-void link_begin(uint8_t role){
-    link_role=role;link_status=1;
-    outgoing=0x40;timeout=0;handshake_delay=5;
-    SC_REG=0;
-    if(role==2) listen(0x5a);
+void link_begin(uint8_t role) {
+    link_role = role;
+    link_status = OFFER;
+    outgoing = INPUT_HEADER;
+    timeout = 0;
+    handshake_delay = 5;
+    SC_REG = 0;
+    if (role == CLOCK_PEER) {
+        listen(PEER_HELLO);
+    }
 }
-static uint8_t offer(void){
-    if(link_role==1){
-        if(handshake_delay){--handshake_delay;return 0;}
-        handshake_delay=4;
-        if(link_status==1) {
-            uint8_t frame=0xd0 | (hz==20?0:hz==25?4:8) | (goal==0?0:goal==5?1:goal==10?2:3);
-            if(send(frame)==0x5a)link_status=2;
-            return 0;
+static uint8_t offer(void) {
+    if (link_role == CLOCK_OWNER) {
+        if (handshake_delay) {
+            --handshake_delay;
+            return WAITING;
         }
-        if(send(0xc3)!=0xa6){link_status=1;return 0;}
+        handshake_delay = 4;
+        if (link_status == OFFER) {
+            uint8_t frame = OFFER_HEADER |
+                            (hz == 20   ? 0
+                             : hz == 25 ? 4
+                                        : 8) |
+                            (goal == 0    ? 0
+                             : goal == 5  ? 1
+                             : goal == 10 ? 2
+                                          : 3);
+            if (send(frame) == PEER_HELLO) {
+                link_status = CONFIRM;
+            }
+            return WAITING;
+        }
+        if (send(START_PAIR) != PEER_ACK) {
+            link_status = OFFER;
+            return WAITING;
+        }
     } else {
-        if(SC_REG&0x80){
-            if(++timeout==120){listen(link_status==1?0x5a:0xa6);timeout=0;}
-            return 0;
+        if (SC_REG & SIOF_XFER_START) {
+            if (++timeout == RETRY_REFRESHES) {
+                listen(link_status == OFFER ? PEER_HELLO : PEER_ACK);
+                timeout = 0;
+            }
+            return WAITING;
         }
-        timeout=0;
-        uint8_t b=SB_REG;
-        if((b&0xf0)==0xd0&&(b&12)!=12){
-            hz=20+5*((b>>2)&3);goal=5*(b&3);
-            link_status=2;listen(0xa6);return 0;
+        timeout = 0;
+        uint8_t b = SB_REG;
+        if ((b & 0xf0) == OFFER_HEADER && (b & 12) != 12) {
+            hz = 20 + 5 * ((b >> 2) & 3);
+            goal = 5 * (b & 3);
+            link_status = CONFIRM;
+            listen(PEER_ACK);
+            return WAITING;
         }
-        if(link_status!=2||b!=0xc3){link_status=1;listen(0x5a);return 0;}
+        if (link_status != CONFIRM || b != START_PAIR) {
+            link_status = OFFER;
+            listen(PEER_HELLO);
+            return WAITING;
+        }
         listen(outgoing);
     }
-    link_status=3;timeout=0;pending=0;
-    return 2;
+    link_status = CONNECTED;
+    timeout = 0;
+    pending = 0;
+    return LINK_READY;
 }
 
-static uint8_t unpack(uint8_t b){
-    uint8_t v=b&15;
-    if(b&16)v|=J_B;
-    if(b&32)v|=J_START;
+static uint8_t unpack(uint8_t b) {
+    uint8_t v = b & DIRECTIONS;
+    if (b & HIT_BIT) {
+        v |= J_B;
+    }
+    if (b & START_BIT) {
+        v |= J_START;
+    }
     return v;
 }
-/* Returns 2 on connection, 1 for a pair of commands, 0 while waiting, 3 on loss. */
-uint8_t exchange(uint8_t due){
+/* An open line usually reads $ff. The 01 prefix prevents it from looking like a valid
+ * command. Only valid packets reset the disconnect timeout. */
+uint8_t exchange(uint8_t due) {
     uint8_t received;
-    if(link_status<3)return offer();
-    if(link_status>3)return 0;
-    if(++timeout>=90){link_status=4;SC_REG=0;return 3;}
-    if(link_role==1){
-        if(!due)return 0;
-        received=send(outgoing);
-    }else{
-        if(SC_REG&0x80)return 0;
-        received=SB_REG;
+    if (link_status < CONNECTED) {
+        return offer();
     }
-    if((received&0xc0)!=0x40){
-        if(link_role==2)listen(outgoing);
-        return 0;
+    if (link_status > CONNECTED) {
+        return WAITING;
     }
-    timeout=0;
-    pad=unpack(link_role==1?outgoing:received);
-    pad2=unpack(link_role==1?received:outgoing);
-    outgoing=0x40 | (held&15);
-    if((held|pending)&(J_UP|J_A))outgoing|=J_UP;
-    if(pending&J_B)outgoing|=16;
-    if(pending&J_START)outgoing|=32;
-    pending=0;
-    if(link_role==2)listen(outgoing);
-    return 1;
+    if (++timeout >= TIMEOUT_REFRESHES) {
+        link_status = DISCONNECTED;
+        SC_REG = 0;
+        return LINK_LOST;
+    }
+    if (link_role == CLOCK_OWNER) {
+        if (!due) {
+            return WAITING;
+        }
+        received = send(outgoing);
+    } else {
+        if (SC_REG & SIOF_XFER_START) {
+            return WAITING;
+        }
+        received = SB_REG;
+    }
+    if ((received & INPUT_MASK) != INPUT_HEADER) {
+        if (link_role == CLOCK_PEER) {
+            listen(outgoing);
+        }
+        return WAITING;
+    }
+    timeout = 0;
+    pad = unpack(link_role == CLOCK_OWNER ? outgoing : received);
+    pad2 = unpack(link_role == CLOCK_OWNER ? received : outgoing);
+    outgoing = INPUT_HEADER | (held & DIRECTIONS);
+    if ((held | pending) & (J_UP | J_A)) {
+        outgoing |= J_UP;
+    }
+    if (pending & J_B) {
+        outgoing |= HIT_BIT;
+    }
+    if (pending & J_START) {
+        outgoing |= START_BIT;
+    }
+    pending = 0;
+    if (link_role == CLOCK_PEER) {
+        listen(outgoing);
+    }
+    return INPUT_PAIR;
 }

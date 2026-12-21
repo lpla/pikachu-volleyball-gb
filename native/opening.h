@@ -8,8 +8,8 @@ extern const uint8_t front_map[360];
 extern const uint8_t front_attr[360];
 extern const uint8_t second_map[40];
 extern const uint8_t second_attr[40];
-#define SHARED_TILES 112
-extern const uint8_t common_tiles[1792];
+#define SHARED_TILES 109
+extern const uint8_t common_tiles[1744];
 extern const uint16_t logo_ramp[408];
 extern const uint16_t settings_ramp[476];
 extern const uint16_t intro_ramp[896];
