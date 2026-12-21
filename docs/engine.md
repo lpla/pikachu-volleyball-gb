@@ -83,10 +83,40 @@ that leaves room for just two more sprites on that line. The renderer
 reserves the first four [OAM][oam] entries for the ball and can drop a trail
 image. [objects.s](../src/objects.s) fills the entries before VBlank.
 
-The title uses two [tile addressing modes][tiles]. [front.c](../src/front.c)
-displays one set of patterns while [pages.c](../src/pages.c) fills the next
-during horizontal blanking. The menu text is common to both sets.
-[layout.mjs](../tools/layout.mjs) maps the data to 16 KiB ROM banks.
+A banner changes 256 bytes of video RAM. An audio interrupt between a
+check of the LCD status and the next write could leave an old pixel on
+screen. [write_pairs](../src/video.c) protects just two bytes at a time.
+Even if horizontal blanking ends immediately after the check, those two
+writes fit in the 80 cycles before the LCD starts fetching pixels. The
+audio timer can run again before the next pair.
+
+### Fitting five languages in one ROM
+
+The title animates 126 tiles per frame. Each tile takes 16 bytes, so storing
+432 frames for each of five languages would take 4,354,560 bytes. The entire
+cartridge holds 2 MiB. To see which pixels can be reused, look at the mosaic
+behind the lettering. It scrolls the same way in every language.
+
+[The converter](../tools/pages.mjs) splits each frame into the mosaic, the
+star and the logo. Identical layers share a list of tile addresses. Tiles
+within a ROM bank can also be reused across lists. Each list and its tiles
+fit in one 16 KiB bank, so the CPU can read a layer without switching banks
+between tiles. The converter rebuilds every frame and compares it byte for
+byte with the artwork before compression.
+
+At 25 ticks per second the title has two or three LCD refreshes per tick.
+On the first refresh, [pages.c](../src/pages.c) assembles the three layers
+in a 2,016-byte buffer in work RAM. On the next, it copies one tile per
+horizontal blank into the hidden half of video RAM. [front.c](../src/front.c)
+switches [tile addressing modes][tiles] to show the completed frame. The
+menu text stays in the area shared by both modes.
+
+[Each language](../tools/languages.mjs) has a [bank](../tools/layout.mjs)
+with the same layout. Changing language selects a different bank. For
+example, `UI_MESSAGES` always points to five rows of 20 tile IDs. The court
+loads up to 25 distinct text tiles once, so displaying a pause message
+costs the same in Japanese and English. The language stays on the local
+console and never enters the link protocol.
 
 ### Sound and link play
 
@@ -114,10 +144,18 @@ make reference
 to the JavaScript engine and both desktop C implementations. A mismatch
 identifies the first differing tick and fields.
 
-With FFmpeg installed, `make assets-check` compares a fresh conversion with
-[native/](../native/). Use `make assets` to replace those files, then `make`
-to rebuild. For the original Japanese title lettering, use
-`make assets TITLE_ART=ja`. Run `make assets` again to restore English.
+To edit translations, change [languages.mjs](../tools/languages.mjs).
+[opening.mjs](../tools/opening.mjs) uses the Japanese and Korean title art
+from the reference atlas. [ui.mjs](../tools/ui.mjs) draws the options,
+banners and court messages. If a translation needs new Japanese, Korean or
+Chinese characters, unpack the 8 px and 12 px monospaced BDF archives from
+[Fusion Pixel 2026.11.10](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10)
+into the same directory and run `node tools/font/subset.mjs /path/to/unpacked/fonts`.
+
+With `REF` set and FFmpeg installed, run `make assets` to regenerate
+[native/](../native/), then `make` to rebuild the cartridge. All languages
+ship together. Use `make assets-check` to compare a fresh conversion with
+the committed files.
 
 To exercise the ROM and two linked systems, build the test library from
 a local [SameBoy checkout][emulator] with its build dependencies installed.

@@ -17,10 +17,11 @@
 #include "sound.h"
 #include "physics.h"
 #include "sky.h"
-#include "opening.h"
+#include "language.h"
 #include "opening.inc"
 uint8_t transition = NO_REQUEST;
-static uint8_t pending_page, step_index, next_mask, link_selected, brightness, from_options;
+static uint8_t prepared, pending_page, step_index, next_mask, link_selected, brightness,
+    from_options;
 static uint16_t page;
 static uint32_t clock_phase;
 static const uint8_t dmg_fade[17] = {0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfa, 0xfa, 0xf9,
@@ -51,7 +52,7 @@ static void reset_display(void) {
     hide_sprites_range(0, 40);
     brightness = 255;
     BGP_REG = 0xe4;
-    pending_page = 0;
+    prepared = pending_page = 0;
     clock_phase = 0;
 }
 void boot_screen(void) BANKED {
@@ -73,33 +74,24 @@ void boot_screen(void) BANKED {
         fill_bkg_rect(0, 0, 20, 18, 0);
         VBK_REG = 0;
     }
-    set_bkg_data(1, 36, mark_tiles);
+    load_mark();
     for (uint8_t i = 0; i < 36; i++) {
         set_bkg_tile_xy(7 + i % 6, 6 + i / 6, 1 + i);
-    }
-    if (_cpu == CGB_TYPE) {
-        set_bkg_attributes(7, 6, 6, 6, mark_colors);
     }
     shade(0, 1);
     DISPLAY_ON;
     probe = STUDIO_VISIBLE;
 }
-/* Both selections occupy the same 10 by 4 region. The 1P version is part of the full
- * 20-column screen. The 2P version is stored as a compact patch.
- *
- * The timer can interrupt a tile copy between GBDK checking STAT and writing VRAM.
- * If the LCD enters mode 3 in that interval the write is lost. Protect one row at a
- * time so the mixer can still run between rows when the player taps Up and Down. */
+/* Only the attributes are shared by all translations. The tile IDs come
+ * from the language bank because each alphabet has different duplicates. */
 static void draw_choice(void) {
-    for (uint8_t row = 0; row < 4; ++row) {
-        uint8_t y = 9 + row;
-        uint16_t offset = link_selected ? row * 10 : y * 20 + 5;
-        const uint8_t *tiles = (link_selected ? second_map : front_map) + offset;
-        const uint8_t *attrs = (link_selected ? second_attr : front_attr) + offset;
-        __critical {
-            set_bkg_tiles(5, y, 10, 1, tiles);
-            if (_cpu == CGB_TYPE) {
-                set_bkg_attributes(5, y, 10, 1, attrs);
+    choice_tiles(link_selected);
+    if (_cpu == CGB_TYPE) {
+        for (uint8_t row = 0; row < 4; ++row) {
+            const uint8_t *colors =
+                link_selected ? second_attr + row * 10 : front_attr + (9 + row) * 20 + 5;
+            __critical {
+                set_bkg_attributes(5, 9 + row, 10, 1, colors);
             }
         }
     }
@@ -114,12 +106,15 @@ static void enable_input(void) {
 static void show_title(uint8_t skip) {
     reset_display();
     page = skip ? FIRST_MENU_PAGE : 0;
-    set_bkg_data(128, SHARED_TILES, common_tiles);
-    load_page(page, LOAD_INITIAL);
+    load_labels(skip);
+    prepare_page(page);
+    upload_page(LOAD_INITIAL);
     if (_cpu == CGB_TYPE) {
         set_bkg_attributes(0, 0, 20, 18, skip ? front_attr : opening_attr);
     }
-    set_bkg_tiles(0, 0, 20, 18, skip ? front_map : opening_map);
+    if (!skip) {
+        set_bkg_tiles(0, 0, 20, 18, opening_map);
+    }
     shade(skip ? 16 : 0, 0);
     if (skip) {
         enable_input();
@@ -132,6 +127,12 @@ static void show_title(uint8_t skip) {
     }
     DISPLAY_ON;
 }
+void return_to_title(void) BANKED {
+    probe = SCREEN_LOADING;
+    music(0);
+    show_title(1);
+}
+
 void fade_select(uint8_t mask) BANKED {
     next_mask = mask;
     step_index = 0;
@@ -160,6 +161,16 @@ static void present_page(void) {
 }
 void front_frame(void) BANKED {
     present_page();
+    if (screen != FADE && (edge & (J_LEFT | J_RIGHT))) {
+        change_language(edge & J_RIGHT);
+        /* Restart at the studio logo if the player wants the whole intro. */
+        if (screen == INTRO) {
+            boot_screen();
+        } else {
+            return_to_title();
+        }
+        return;
+    }
     if (screen != FADE && (edge & J_SELECT)) {
         transition = OPEN_OPTIONS;
         return;
@@ -202,7 +213,16 @@ void front_frame(void) BANKED {
         }
     }
     /* Read buttons every refresh. The title still runs at 25 steps/s when a different
-     * match speed is selected. */
+     * match speed is selected. Each step takes two or three refreshes.
+     * Decode the next picture on the first spare refresh so that only
+     * the upload remains when the next step is due. */
+    if ((screen == OPENING || screen == FRONT) && !prepared && !audio_busy()) {
+        uint16_t next = page + 1;
+        prepare_page(next == OPENING_PAGES ? FIRST_MENU_PAGE : next);
+        prepared = 1;
+        clock_phase += NORMAL_INCREMENT;
+        return;
+    }
     clock_phase += NORMAL_INCREMENT;
     if (clock_phase < PHASE_LIMIT) {
         return;
@@ -235,7 +255,7 @@ void front_frame(void) BANKED {
     }
     /* A page transfer masks interrupts for long enough to interrupt a sound. Let the
      * cursor sample finish before preparing another page. */
-    if (audio_busy()) {
+    if (!prepared || audio_busy()) {
         return;
     }
     /* Each tile needs one HBlank. If another interrupt delayed the main
@@ -257,6 +277,7 @@ void front_frame(void) BANKED {
             return;
         }
     }
-    load_page(page, (LCDC_REG & LCDCF_BG8000) ? LOAD_9000 : LOAD_8000);
+    prepared = 0;
+    upload_page((LCDC_REG & LCDCF_BG8000) ? LOAD_9000 : LOAD_8000);
     pending_page = 1;
 }

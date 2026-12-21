@@ -9,6 +9,7 @@
 #include <assert.h>
 #include "cartridge.h"
 #include "keys.h"
+#include "art.h"
 #include "opening.h"
 #include "opening.inc"
 
@@ -21,7 +22,8 @@ static uint32_t pixels[160 * 144];
 static uint64_t counter, lastv, begin, phys, span, peak, misses, active, steps, timing, samples,
     loud, samples_match;
 static unsigned late_scroll, scroll_writes, max_delay, queued_beach;
-enum { LEFT_GAME, CPU_DEMO, RIGHT_PRACTICE, AUTO_DEMO, TITLE_SEQUENCE, MUSIC_TEST };
+enum { LEFT_GAME, CPU_DEMO, RIGHT_PRACTICE, AUTO_DEMO, TITLE_SEQUENCE, MUSIC_TEST, LANGUAGE_TOUR };
+static unsigned target_language, checks;
 static int skip, opening_stage, entrance[5], voice_count, impact_count, simultaneous;
 static unsigned front_start, front_max, front_gaps, front_tasks;
 static int in_frame, started, on_court, sequence, frame, local, line_max, oam_max, frame_end,
@@ -71,17 +73,25 @@ static void picture(const char *id) {
     }
     fclose(f);
 }
+/* A Game Boy pointer addresses a 16 KiB window, not a byte offset in the
+ * ROM file. The emulator exposes the whole ROM independently of MBC5. */
+static const uint8_t *language_data(GB_gameboy_t *gb, const uint8_t *address) {
+    const uint8_t *rom = GB_get_direct_access(gb, GB_DIRECT_ACCESS_ROM, NULL, NULL);
+    assert(R(language) < LANGUAGE_COUNT);
+    return rom + (LANGUAGE_BANK + R(language)) * 0x4000 + ((uintptr_t)address - 0x4000);
+}
 /* Compare the live menu to the same maps compiled into the cartridge. A tile write
  * lost during LCD mode 3 can leave just one square blank even when animation timing and
  * controller input are correct. VRAM rows span 32 tiles. CGB attributes live in bank 1. */
 static void check_selection(GB_gameboy_t *gb, int two_players) {
+    const uint8_t *map = language_data(gb, two_players ? UI_PAIR : UI_MENU);
     const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
     for (unsigned row = 0; row < 4; ++row) {
         for (unsigned col = 0; col < 10; ++col) {
             unsigned x = 5 + col, y = 9 + row;
             unsigned src = two_players ? 10 * row + col : 20 * y + x;
             unsigned dst = 0x1800 + 32 * y + x;
-            unsigned tile = (two_players ? second_map : front_map)[src];
+            unsigned tile = map[src];
             unsigned attr = (two_players ? second_attr : front_attr)[src];
             if (vram[dst] != tile || (GB_is_cgb_in_cgb_mode(gb) && vram[dst + 0x2000] != attr)) {
                 fprintf(stderr, "%dP selection mismatch at (%u,%u), tile %u expected %u\n",
@@ -89,6 +99,64 @@ static void check_selection(GB_gameboy_t *gb, int two_players) {
                 exit(5);
             }
         }
+    }
+}
+
+/* Inspect live VRAM after switching languages and again after returning
+ * from the options screen. The test only sends buttons. It never writes
+ * directly to the running game. */
+static void check_language(GB_gameboy_t *gb) {
+    const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
+    if (frame == 8) {
+        assert(R(language) == LANGUAGE_COUNT - 1);
+    }
+    if (frame == 16) {
+        assert(!R(language));
+    }
+    if (frame == 46 || frame == 104) {
+        assert(R(language) == target_language);
+        check_selection(gb, 0);
+        assert(!memcmp(vram + 0x800, language_data(gb, UI_COMMON), 128 * 16));
+        picture(frame == 46 ? "front" : "back");
+        ++checks;
+    }
+    if (frame == 62 || frame == 70 || frame == 78) {
+        unsigned expected = (target_language + LANGUAGE_COUNT - (frame == 70)) % LANGUAGE_COUNT;
+        assert(R(language) == expected && R(cursor) == 4);
+        const uint8_t *choice = language_data(gb, UI_CHOICES);
+        assert(!memcmp(vram + 0x1800 + 15 * 32 + 11, choice + 16 * 8, 8));
+        assert(vram[0x1800 + 15 * 32 + 1] == choice[17 * 8]);
+        picture(frame == 70 ? "previous" : "options");
+        ++checks;
+    }
+    if (on_court && local == 162) {
+        assert(R(language) == target_language);
+        assert(
+            !memcmp(vram + 0x1000 + HUD * 16, language_data(gb, UI_ALPHABET), (BANNER - HUD) * 16));
+        picture("banner");
+        ++checks;
+    }
+    /* Check every size of the start banner. One missed store in LCD
+     * mode 3 can leave a few stale pixels in an otherwise correct tile. */
+    if (on_court && local < 170) {
+        static const uint8_t at[] = {54, 47, 38, 28, 18, 8};
+        static unsigned next;
+        if (next < sizeof(at) && R(wait_ticks) == at[next]) {
+            assert(!memcmp(vram + 0x1000 + BANNER * 16, language_data(gb, UI_BANNERS) + next * 256,
+                           256));
+            for (unsigned i = 0; i < 16; ++i) {
+                unsigned offset = (5 + i / 8) * 32 + 6 + i % 8;
+                assert(vram[0x1800 + offset] == BANNER + i);
+            }
+            ++next;
+            ++checks;
+        }
+    }
+    if (on_court && local == 230) {
+        assert(R(paused));
+        assert(!memcmp(vram + 0x1800 + 32 * 17, language_data(gb, UI_MESSAGES), 20));
+        picture("paused");
+        ++checks;
     }
 }
 
@@ -107,6 +175,9 @@ static void vblank(GB_gameboy_t *gb, GB_vblank_type_t type) {
     ++frame;
     ++local;
     frame_end = 1;
+    if (sequence == LANGUAGE_TOUR) {
+        check_language(gb);
+    }
     /* Start on 1P, move down to 2P, then back up to 1P. */
     if (sequence == TITLE_SEQUENCE && opening_stage == 3 &&
         (local == 12 || local == 71 || local == 110)) {
@@ -222,6 +293,12 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
     switch (v) {
     case STUDIO_VISIBLE:
         if (sequence == TITLE_SEQUENCE) {
+            /* The shortcut restarts the studio scene. Time the entire
+             * animation from the first frame in the chosen language. */
+            skip = R(language) != target_language;
+            if (skip) {
+                break;
+            }
             started = 1;
             local = 0;
             opening_stage = 1;
@@ -237,6 +314,11 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         }
         break;
     case TITLE_INTERACTIVE:
+        if (sequence == LANGUAGE_TOUR) {
+            skip = 0;
+            started = 1;
+            local = 0;
+        }
         if (sequence == TITLE_SEQUENCE) {
             local = 0;
             opening_stage = 3;
@@ -350,12 +432,43 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
  * of host speed. */
 static unsigned keys(void) {
     if (skip) {
-        return KEY_SELECT;
+        if (sequence == TITLE_SEQUENCE) {
+            static unsigned presses;
+            return (++presses & 1) ? KEY_RIGHT : 0;
+        }
+        return sequence == LANGUAGE_TOUR ? KEY_START : KEY_SELECT;
     }
     if (!started) {
         return 0;
     }
     int n = local;
+    if (sequence == LANGUAGE_TOUR) {
+        if (on_court) {
+            return (n == 225 || n == 236) ? KEY_START : 0;
+        }
+        // Test wraparound, choose a language, cycle through the previous
+        // language in Options, then return to the title and start a match.
+        if (frame == 4 || frame == 66) {
+            return KEY_LEFT;
+        }
+        if (frame == 12 || frame == 74 ||
+            (frame >= 18 && frame % 6 == 0 && (unsigned)frame < 18 + 6 * target_language)) {
+            return KEY_RIGHT;
+        }
+        if (frame == 50) {
+            return KEY_SELECT;
+        }
+        if (frame == 58) {
+            return KEY_UP;
+        }
+        if (frame == 82) {
+            return KEY_DOWN;
+        }
+        if (frame == 92) {
+            return KEY_B;
+        }
+        return frame == 112 ? KEY_START : 0;
+    }
     if (!on_court) {
         if (sequence == TITLE_SEQUENCE) {
             if (opening_stage != 3) {
@@ -432,15 +545,19 @@ static FILE *output(const char *suffix) {
     return f;
 }
 int main(int argc, char **argv) {
-    if (argc != 9) {
-        fprintf(stderr,
-                "usage: sameboy ROM NOI BOOT dmg|cgb profile frames output_prefix video_frames\n");
+    if (argc != 9 && argc != 10) {
+        fprintf(stderr, "usage: sameboy ROM NOI BOOT dmg|cgb profile frames output_prefix "
+                        "video_frames [language]\n");
         return 2;
     }
     int cgb = !strcmp(argv[4], "cgb");
     sequence = atoi(argv[5]);
     int limit = atoi(argv[6]);
     capture = atoi(argv[8]);
+    if (argc == 10) {
+        target_language = atoi(argv[9]);
+    }
+    assert(target_language < LANGUAGE_COUNT);
     snprintf(prefix, sizeof prefix, "%s", argv[7]);
     GB_gameboy_t *gb = GB_init(GB_alloc(), cgb ? GB_MODEL_CGB_E : GB_MODEL_DMG_B);
     GB_set_log_callback(gb, diag);
@@ -476,6 +593,9 @@ int main(int argc, char **argv) {
             frame_end = 0;
             GB_set_key_mask(gb, keys());
         }
+    }
+    if (sequence == LANGUAGE_TOUR) {
+        assert(checks == 13);
     }
     int is_color = GB_is_cgb_in_cgb_mode(gb);
     int fast = cgb ? (GB_safe_read_memory(gb, 0xff4d) >> 7) : 0;

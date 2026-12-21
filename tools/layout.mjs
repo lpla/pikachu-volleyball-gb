@@ -7,10 +7,9 @@ export const REGIONS = {
   flight: { first: 4, count: 4 },
   audio: { first: 8, count: 24 },
   shots: { first: 32, count: 32 },
-  opening: { first: 64, count: 54 },
+  opening: { first: 64, count: 64 },
 };
 
-export const PAGE_BYTES = 2048;
 export const TITLE_PAGES = 432;
 export const PACKET_BYTES = 16;
 export const SAMPLE_RATE = 8192;

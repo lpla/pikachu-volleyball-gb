@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import { bank, board, pattern, tile, pal, fade } from '../tools/tiles.mjs';
 import { encodeWave } from '../tools/pcm.mjs';
-import { BANK_BYTES, PAGE_BYTES, TITLE_PAGES, REGIONS, PACKET_BYTES } from '../tools/layout.mjs';
+import { readFileSync } from 'node:fs';
+import { readPage, offsets } from '../tools/pages.mjs';
+import { languages } from '../tools/languages.mjs';
+import { BANK_BYTES, TITLE_PAGES, REGIONS, PACKET_BYTES } from '../tools/layout.mjs';
 
 const image = board(8, 8);
 image[0] = [0, 1, 2, 3, 0, 1, 2, 3];
@@ -19,7 +22,33 @@ const colors = pal('ff0000 00ff00 0000ff ffffff');
 assert.deepEqual(colors, [31, 31 << 5, 31 << 10, 32767]);
 assert.deepEqual(fade(colors, 0), [0, 0, 0, 0]);
 assert.deepEqual(fade(colors, 16), colors);
-assert.equal(PAGE_BYTES * TITLE_PAGES, REGIONS.opening.count * BANK_BYTES);
+// Decode the checked-in assets even for an offline build. Testing only
+// the converter would miss stale files copied into native/.
+const title = readFileSync('native/opening.bin');
+assert.equal(title.length, REGIONS.opening.count * BANK_BYTES);
+assert(title.includes(readFileSync('tools/font/OFL.txt')));
+const logos = new Set();
+for (const [id, lang] of languages.entries()) {
+  const base = id * BANK_BYTES;
+  const n = title[base + offsets.settingsCount];
+  for (const [field, len, max] of [
+    ['settingsMap', 360, n],
+    ['choices', 19 * 8, n],
+    ['messages', 5 * 20, 25],
+  ]) {
+    const from = base + offsets[field];
+    assert(
+      title.subarray(from, from + len).every((x) => x < max),
+      lang.code + ' ' + field,
+    );
+  }
+  for (let f = 0; f < TITLE_PAGES; f++) {
+    const page = readPage(title, id, f);
+    assert.equal(page.length, 126 * 16);
+    if (f === 72) logos.add(page.subarray(74 * 16).toString('base64'));
+  }
+}
+assert.equal(logos.size, languages.length);
 
 // One packet holds 32 samples. Padding represents silence.
 const test = Int16Array.from({ length: 33 }, (_, i) => (i % 2 ? 32767 : -32768));

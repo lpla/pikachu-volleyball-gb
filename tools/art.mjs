@@ -1,12 +1,15 @@
 // Build the two cartridge atlases from a local reference tree. A normal ROM build only
 // needs the converted tables in native/.
+import { deepStrictEqual } from 'node:assert';
 import { writeFileSync as write } from 'node:fs';
-import { originalLettering, wordmark, subtitle, gameStart } from './lettering.mjs';
+import { languages } from './languages.mjs';
+import { pageStore } from './pages.mjs';
+import { buildInterface } from './ui.mjs';
 import { loadAtlas } from './atlas.mjs';
 import { opening } from './opening.mjs';
 import { createTables } from './tables.mjs';
 import { fieldColors, menuColors, spriteColors } from './palettes.mjs';
-import { board, put, rect, copy, label, tile, bank, index, fade } from './tiles.mjs';
+import { board, put, rect, copy, tile, bank, index, fade } from './tiles.mjs';
 
 function makeObjects(reduce, { data, define }) {
   const obj = bank(),
@@ -164,84 +167,11 @@ function makeCourt(reduce, { data }) {
   return { scene, attr, surf };
 }
 
-function makeOptions(reduce) {
-  const title = board(160, 144, 3),
-    tattr = board(20, 18, 6);
-  rect(tattr, 0, 0, 13, 5, 0);
-  rect(tattr, 0, 5, 13, 2, 1);
-  rect(tattr, 13, 0, 7, 7, 2);
-  if (originalLettering) {
-    const logo = reduce('messages/ja/pikachu_volleyball', 99, 32, 'logo').map((r) =>
-      r.map((x) => [3, 0, 2][x]),
-    );
-    copy(title, logo, 3, 7, 3);
-    copy(
-      title,
-      reduce('messages/ja/pokemon', 88, 14, 'letter').map((r) => r.map((x) => (x ? 0 : 3))),
-      8,
-      40,
-      3,
-    );
-  } else {
-    const logo = wordmark(99, 30);
-    copy(
-      title,
-      logo.map((row) => row.map((c) => (c === 0 ? 2 : 4))),
-      4,
-      9,
-      4,
-    );
-    copy(title, logo, 2, 7, 4);
-    copy(title, subtitle(), 8, 40, 3);
-  }
-  copy(
-    title,
-    reduce('sitting_pikachu', 53, 53, 'sit').map((r) => r.map((x) => [3, 0, 2, 3][x])),
-    104,
-    1,
-    3,
-  );
-  for (let [x, y] of [
-    [8, 3],
-    [64, 3],
-    [90, 4],
-    [4, 44],
-    [141, 6],
-    [151, 54],
-  ]) {
-    rect(title, x - 2, y, 5, 1, 1);
-    rect(title, x, y - 2, 1, 5, 1);
-    put(title, x, y, 0);
-  }
-  label(title, 53, 57, 'OPTIONS');
-  rect(title, 8, 67, 144, 1, 2);
-  rect(tattr, 0, 7, 20, 2, 3);
-  rect(tattr, 0, 9, 2, 7, 4);
-  rect(tattr, 10, 9, 10, 7, 5);
-  rect(title, 0, 128, 160, 16, 2);
-  rect(tattr, 0, 16, 20, 2, 3);
-  label(title, 25, 133, 'START  >  PLAY', 0);
-
-  return { title, tattr };
-}
-
 function makeMaps(reduce, tables) {
   const { data, define } = tables;
   const obj = makeObjects(reduce, tables);
   const { scene, attr, surf } = makeCourt(reduce, tables);
-  const { title, tattr } = makeOptions(reduce);
-  const background = bank(),
-    options = bank();
-  const letters = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789>-';
-  const fontMap = Array(91).fill(0),
-    hudMap = fontMap.slice();
-  for (const ch of letters) {
-    const a = board(8, 8, 3);
-    label(a, 1, 0, ch);
-    fontMap[ch.charCodeAt(0)] = index(a, options)[0];
-    if (' -12ACDEFGIKLMNOPRSTUW'.includes(ch)) hudMap[ch.charCodeAt(0)] = index(a, background)[0];
-  }
-  data('hud', hudMap);
+  const background = bank();
   // Reserve slots the ROM overwrites during play. Empty patterns in this group need
   // distinct IDs even when they are byte-for-byte identical.
   function reserve(n) {
@@ -249,6 +179,7 @@ function makeMaps(reduce, tables) {
     for (let i = 0; i < n; i++) background.tiles.push(Array(16).fill(0));
     return k;
   }
+  define('HUD', reserve(25));
   define('BANNER', reserve(16));
   const ocean = reserve(6);
   define('OCEAN', ocean);
@@ -279,8 +210,7 @@ function makeMaps(reduce, tables) {
   }
   background.tiles.splice(counter, 12, ...digits[1], ...digits[0], ...digits[0]);
   data('digits', digits);
-  const map = index(scene, background),
-    menu = index(title, options);
+  const map = index(scene, background);
   for (let [x, y] of [
     [1, 2],
     [14, 2],
@@ -294,41 +224,6 @@ function makeMaps(reduce, tables) {
   copy(strip, reduce('objects/cloud', 21, 10, 'cloud'), 64, 6);
   const ext = index(strip, background);
 
-  // START grows in six stages. READY uses one and GAME SET shrinks in four. Keep this
-  // order in sync with the enum in src/video.h.
-  const banners = [];
-  for (const [id, w] of [
-    ['ja/game_start', 18],
-    ['ja/game_start', 28],
-    ['ja/game_start', 39],
-    ['ja/game_start', 49],
-    ['ja/game_start', 57],
-    ['ja/game_start', 62],
-    ['common/ready', 38],
-    ['common/game_end', 60],
-    ['common/game_end', 51],
-    ['common/game_end', 44],
-    ['common/game_end', 38],
-  ]) {
-    const bg = board(64, 16, 1),
-      h = Math.min(15, Math.round(w / (id.includes('ready') ? 3.3 : 4)));
-    const fg =
-      !originalLettering && id === 'ja/game_start'
-        ? gameStart(w, h)
-        : reduce('messages/' + id, w, h, 'start');
-    const x0 = (64 - w) >> 1,
-      y0 = (16 - h) >> 1;
-    for (let j = 0; j < h; j++)
-      for (let i = 0; i < w; i++) if (fg[j][i] === 2) put(bg, i + x0 + 1, j + y0 + 1, 3);
-    copy(
-      bg,
-      id.endsWith('game_end') ? fg.map((r) => r.map((c) => (c === 2 ? 0 : c))) : fg,
-      x0,
-      y0,
-      1,
-    );
-    banners.push(bg);
-  }
   console.log(
     'OBJ',
     obj.tiles.length,
@@ -336,12 +231,9 @@ function makeMaps(reduce, tables) {
     background.tiles.length,
     'SUM',
     obj.tiles.length + background.tiles.length,
-    'TITLE',
-    options.tiles.length,
   );
   if (
     background.tiles.length + obj.tiles.length > 384 ||
-    options.tiles.length > 255 ||
     background.tiles.length > 255 ||
     obj.tiles.length > 255
   )
@@ -350,23 +242,12 @@ function makeMaps(reduce, tables) {
   // $8800..$8fff with sprites. Skip past the last object. field_screen uses the same
   // split when uploading data to VRAM.
   const remap = (x) => (x < 128 ? x : x + Math.max(0, obj.tiles.length - 128));
-  data('letters', fontMap);
-
-  data(
-    'banners',
-    banners.map((a) => Array.from({ length: 16 }, (_, i) => tile(a, 8 * (i % 8), 8 * (i >= 8)))),
-  );
-
   data('sky_ext', ext.map(remap));
   data('scene', map.map(remap));
   data('scene_attr', attr);
   data('bg_tiles', background.tiles);
   define('BG_COUNT', background.tiles.length);
   define('BG_CONT', remap(128));
-  data('title', menu);
-  data('title_attr', tattr);
-  define('TITLE_COUNT', options.tiles.length);
-  data('title_tiles', options.tiles);
 }
 
 function makePalettes({ data }) {
@@ -395,5 +276,25 @@ court.save('art');
 const title = createTables(
   '/* Opening frames, UI and palettes. Generated by tools/opening.mjs. */',
 );
-opening(reduce, title);
+const pages = pageStore(languages.length, title.define);
+// The cartridge stores a single copy of the palette ramps, attributes and
+// opening map. Catch a translation that changes their layout at build time.
+const common = new Map();
+for (const [id, lang] of languages.entries()) {
+  const shared = {
+    data(name, values, type) {
+      const bytes = values.flat(Infinity);
+      if (id === 0) {
+        common.set(name, bytes);
+        title.data(name, bytes, type);
+      } else {
+        deepStrictEqual(bytes, common.get(name), lang.code + ' changes the shared ' + name);
+      }
+    },
+  };
+  const intro = opening(reduce, shared, lang);
+  const ui = buildInterface(reduce, lang, shared);
+  pages.add(id, { ...intro.assets, ...ui }, intro.pages);
+}
+write('build/opening.bin', pages.rom);
 title.save('opening');

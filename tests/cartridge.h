@@ -14,12 +14,13 @@
 
 /* Use the same ROM names to declare fields, find addresses and diagnose missing symbols in
  * both test runners. */
-#define WATCHED(X)                                                                                 \
-    X(left)                                                                                        \
-    X(right)                                                                                       \
-    X(in1) X(in2) X(ball) X(rng) X(on_floor) X(pad) X(cpu_mask) X(match_seed) X(server) X(paused)  \
-        X(screen) X(score1) X(score2) X(hz) X(goal) X(ended) X(audio) X(wait_ticks) X(break_ticks) \
-            X(slow) X(cursor) X(play_mode) X(sound) X(voice_sound) X(link_status) X(beach_pending)
+// clang-format off
+#define WATCHED(X)                                                                         \
+    X(left) X(right) X(in1) X(in2) X(ball) X(rng) X(on_floor) X(pad) X(cpu_mask)            \
+    X(match_seed) X(server) X(paused) X(screen) X(score1) X(score2) X(hz) X(goal) X(ended) \
+    X(audio) X(wait_ticks) X(break_ticks) X(slow) X(cursor) X(play_mode) X(sound)           \
+    X(voice_sound) X(link_status) X(beach_pending) X(language)
+// clang-format on
 
 #define FIELD(name) const uint8_t *name;
 typedef struct {

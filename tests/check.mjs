@@ -2,6 +2,7 @@
  * one bit at a time. */
 import { readFileSync as read, writeFileSync as write, existsSync } from 'node:fs';
 import { execFileSync as exec } from 'node:child_process';
+import { languages } from '../tools/languages.mjs';
 import { createHash } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 const [ref, same, ...flags] = process.argv.slice(2);
@@ -43,6 +44,28 @@ function readTiming(path) {
   return lines.map((l) => Object.fromEntries(l.split(',').map((x, i) => [fields[i], Number(x)])));
 }
 
+// Capture only the default language for the optional gameplay video.
+// All the other scenarios share the same ROM, boot ROM and input runner.
+function play(path, model, sequence, frames, capture = 0, language = 0) {
+  const file = path + '.log';
+  if (!flags.includes('--summarize')) {
+    const log = runner('build/sameboy', [
+      rom,
+      noi,
+      boot(model),
+      model,
+      sequence,
+      frames,
+      path,
+      capture,
+      language,
+    ]);
+    console.log(log.trim());
+    write(file, log);
+  }
+  return read(file, 'utf8');
+}
+
 let stats = [];
 for (const [profile, mode, count, hz, mask, goal] of [
   ['left', 0, 4739, 25, 2, 15],
@@ -53,20 +76,7 @@ for (const [profile, mode, count, hz, mask, goal] of [
   for (const model of ['dmg', 'cgb']) {
     const path = 'build/' + model + '-' + profile;
     const capture = flags.includes('--capture') && mode === 1 ? 1490 : 0;
-    if (!flags.includes('--summarize')) {
-      const log = runner('build/sameboy', [
-        rom,
-        noi,
-        boot(model),
-        model,
-        mode,
-        count,
-        path,
-        capture,
-      ]);
-      console.log(log.trim());
-      write(path + '.log', log);
-    }
+    const logdata = play(path, model, mode, count, capture);
     const file = path + '.trace';
     const records = read(file);
     if (paired) assert(paired.equals(records), 'DMG/CGB trace mismatch, ' + profile);
@@ -116,7 +126,6 @@ for (const [profile, mode, count, hz, mask, goal] of [
       misses,
       trace_sha256: hash(records),
     };
-    const logdata = read(path + '.log', 'utf8');
     assert(logdata.includes('cgb=' + (model === 'cgb' ? 1 : 0) + ' double=0'));
     const obj = logdata.match(/OAM=(\d+) line=(\d+)/),
       audio = logdata.match(/Events voice=(\d+) impact=(\d+) simultaneous=(\d+)/);
@@ -145,49 +154,62 @@ for (const [profile, mode, count, hz, mask, goal] of [
 // Show the studio mark, animate the title, select 2P then 1P and fade out. Distinct
 // captures ensure a permanently blank display cannot pass.
 result.opening = [];
-for (const model of ['dmg', 'cgb']) {
-  const path = 'build/' + model + '-opening';
-  if (!flags.includes('--summarize')) {
-    const log = runner('build/sameboy', [
-      rom,
-      noi,
-      boot(model),
+let openingTrace;
+for (const [id, lang] of languages.entries()) {
+  for (const model of ['dmg', 'cgb']) {
+    const path = 'build/' + model + '-opening' + (id ? '-' + lang.code : '');
+    const log = play(path, model, 4, 1040, !id && flags.includes('--capture') ? 1000 : 0, id);
+    const trace = read(path + '.trace');
+    if (!openingTrace) openingTrace = trace;
+    assert(trace.equals(openingTrace), 'Opening changed the rally in ' + path);
+    const events = log
+      .match(/Opening VBlanks (\d+) (\d+) (\d+) (\d+)/)
+      .slice(1)
+      .map(Number);
+    const tasks = log
+      .match(/Front tasks=(\d+) peak=(\d+) gaps=(\d+)/)
+      .slice(1)
+      .map(Number);
+    assert.deepEqual(events, [396, 570, 695, 768]);
+    assert(tasks[0] > 740 && tasks[1] < 70224 && tasks[2] === 0);
+    const comp = compare(path + '.trace');
+    const images = ['studio', 'slide', 'main', 'link'].map((t) =>
+      hash(read(path + '-' + t + '.ppm')),
+    );
+    assert.equal(new Set(images).size, 4);
+    result.opening.push({
       model,
-      4,
-      1040,
-      path,
-      flags.includes('--capture') ? 1000 : 0,
-    ]);
-    console.log(log.trim());
-    write(path + '.log', log);
+      language: lang.code,
+      events,
+      front_frames: tasks[0],
+      peak: tasks[1],
+      gaps: tasks[2],
+      image_hashes: images,
+      ...comp,
+    });
   }
-  const log = read(path + '.log', 'utf8');
-  const events = log
-    .match(/Opening VBlanks (\d+) (\d+) (\d+) (\d+)/)
-    .slice(1)
-    .map(Number);
-  const tasks = log
-    .match(/Front tasks=(\d+) peak=(\d+) gaps=(\d+)/)
-    .slice(1)
-    .map(Number);
-  assert.deepEqual(events, [396, 570, 695, 768]);
-  assert(tasks[0] > 740 && tasks[1] < 70224 && tasks[2] === 0);
-  const comp = compare(path + '.trace');
-  const images = ['studio', 'slide', 'main', 'link'].map((t) =>
-    hash(read(path + '-' + t + '.ppm')),
-  );
-  assert.equal(new Set(images).size, 4);
-  result.opening.push({
-    model,
-    events,
-    front_frames: tasks[0],
-    peak: tasks[1],
-    gaps: tasks[2],
-    image_hashes: images,
-    ...comp,
-  });
 }
-assert(read('build/dmg-opening.trace').equals(read('build/cgb-opening.trace')));
+
+// Use physical button sequences to select each language, edit settings
+// and start a match. Only the presentation should differ.
+let firstRally;
+for (const model of ['dmg', 'cgb']) {
+  const titles = new Set(),
+    settings = new Set();
+  for (const [id, lang] of languages.entries()) {
+    const path = 'build/' + model + '-' + lang.code;
+    const log = play(path, model, 6, 395, 0, id);
+    assert(log.includes('misses=0'));
+    const trace = read(path + '.trace');
+    if (!firstRally) firstRally = trace;
+    assert(trace.equals(firstRally), 'Language changed the rally in ' + path);
+    titles.add(hash(read(path + '-front.ppm')));
+    settings.add(hash(read(path + '-options.ppm')));
+  }
+  assert.equal(titles.size, languages.length);
+  assert.equal(settings.size, languages.length);
+  console.log(model, languages.length, 'languages, identical rally');
+}
 // Count each pair once. Link tests and single-system timing cover different workloads.
 function linked(a, b, finish = false) {
   const path = finish ? 'build/finish' : 'build/' + a + '-' + b;

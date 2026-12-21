@@ -17,7 +17,25 @@ export function loadAtlas(reference) {
   // source pixel. Accumulate coverage by color to keep eyes and numerals legible at the
   // smaller scale.
   return function reduce(id, w, h, kind) {
-    const src = frames[id + '.png'].frame;
+    let src = frames[id + '.png'].frame;
+    // The Korean atlas keeps the original canvas even for shorter words.
+    // Trim that padding before resampling or thin Hangul strokes vanish.
+    if (id.startsWith('messages/ko/') && !['emblem', 'rgb'].includes(kind)) {
+      let left = src.w,
+        top = src.h,
+        right = 0,
+        bottom = 0;
+      for (let y = 0; y < src.h; y++)
+        for (let x = 0; x < src.w; x++) {
+          const at = 4 * ((src.y + y) * W + src.x + x);
+          if (buf[at + 3] < 128 || Math.max(buf[at], buf[at + 1], buf[at + 2]) < 180) continue;
+          left = Math.min(left, x);
+          right = Math.max(right, x);
+          top = Math.min(top, y);
+          bottom = Math.max(bottom, y);
+        }
+      src = { x: src.x + left, y: src.y + top, w: right - left + 1, h: bottom - top + 1 };
+    }
     const out = board(w, h);
     for (let j = 0; j < h; j++)
       for (let i = 0; i < w; i++) {
@@ -76,8 +94,12 @@ export function loadAtlas(reference) {
             if (coverage > 0.3) c = black > 0.22 || coverage < 0.7 ? 3 : red > 0.33 ? 2 : 1;
             if (white > 0.12) c = 1;
             break;
+          case 'player-label':
+            // Japanese lettering has a white outline. Korean lettering is blue.
+            c = yellow > 0.34 || blue > 0.36 ? 0 : 4;
+            break;
           case 'emblem':
-            c = yellow > 0.23 ? 0 : red > 0.31 ? 1 : 4;
+            c = yellow > 0.37 ? 0 : red + yellow > 0.31 ? 1 : 4;
             break;
           case 'logotype':
             c = yellow > 0.21 ? 0 : black > 0.19 ? 1 : 4;
@@ -86,7 +108,7 @@ export function loadAtlas(reference) {
             c = black > 0.25 || red > 0.16 ? 3 : yellow > 0.5 ? 1 : 2;
             break;
           case 'subtitle':
-            c = cyan > 0.17 ? 0 : 3;
+            c = cyan > 0.3 ? 0 : 3;
             break;
           case 'rgb':
             c = [cr, cg, cb];

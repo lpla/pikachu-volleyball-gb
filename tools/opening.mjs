@@ -1,13 +1,29 @@
 // Two switchable tile regions for animation, a third shared by static text. See
 // present_page in src/front.c and the copy in src/pages.c.
-import { writeFileSync as write } from 'node:fs';
-import { board, put, rect, copy, label, tile, bank, index, pal, fade } from './tiles.mjs';
+import {
+  board,
+  put,
+  rect,
+  copy,
+  label,
+  textWidth,
+  lineOfText,
+  tile,
+  bank,
+  index,
+  pal,
+  fade,
+} from './tiles.mjs';
 import { menuColors } from './palettes.mjs';
-import { PAGE_BYTES, TITLE_PAGES } from './layout.mjs';
+import { TITLE_PAGES } from './layout.mjs';
 
-import { originalLettering, wordmark, badge, subtitle } from './lettering.mjs';
+import { playerNumber } from './japanese.mjs';
+import { wordmark, badge, subtitle } from './lettering.mjs';
 
-export function opening(reduce, { data, define }) {
+export function opening(reduce, { data }, lang) {
+  const localized = ['ja', 'ko'].includes(lang.code);
+  const source = 'messages/' + (localized ? lang.code : 'ja') + '/';
+  const assets = {};
   const tileset = bank();
   const ink = (img, x, y, text, c, step = 6) => {
     for (let i = 0; i < text.length; i++) label(img, x + i * step, y, text[i], c);
@@ -32,7 +48,7 @@ export function opening(reduce, { data, define }) {
   const mp = pal(
     'fff8eb f6a8cc bd24ad 000000  fff8ef ffc660 da4533 000000  ffffff 8def98 11b238 000000  fffaff 73dfea 217eeb 000000  fffaff a7a9ff 6a2ac5 000000  fffaff c7babe 706673 000000',
   );
-  const original = reduce('messages/ja/mark', 40, 48, 'rgb');
+  const original = reduce(source + 'mark', 40, 48, 'rgb');
   const stampColors = [],
     stampTiles = [];
   for (let n = 0; n < 36; n++) {
@@ -68,8 +84,8 @@ export function opening(reduce, { data, define }) {
     stampColors.push(choice);
     stampTiles.push(tile(grid, 0, 0));
   }
-  data('mark_tiles', stampTiles);
-  data('mark_colors', stampColors);
+  assets.stamp = stampTiles;
+  assets.stampColors = stampColors;
   const copyBlock = (x, y, b, p) => {
     const ids = index(b, tileset).map((t) => t + 128);
     for (let j = 0; j < b.length / 8; j++)
@@ -84,22 +100,17 @@ export function opening(reduce, { data, define }) {
   data('opening_map', order);
   data('opening_attr', colors);
   // The lettering stays fixed while the mosaic scrolls.
-  const tag = board(88, 16, 3);
-  if (originalLettering) copy(tag, reduce('messages/ja/pokemon', 82, 13, 'subtitle'), 3, 1);
-  else copy(tag, subtitle(), 0, 0);
-  copyBlock(8, 2, tag, 4);
+  copyBlock(8, 2, subtitle(reduce, lang), 4);
   const info = board(160, 8, 3);
-  ink(info, 36, 0, 'SELECT', 1);
-  ink(info, 82, 0, 'OPTIONS', 0);
-  ink(info, 8, 0, '>', 1);
-  ink(info, 145, 0, '<', 1);
+  // The language shortcut is readable even when the current language isn't.
+  const language = '< ' + lang.name + ' >';
+  label(info, Math.floor((70 - textWidth(language)) / 2), 0, language, 0, 6);
+  label(info, 71, 0, 'SELECT', 1, 6);
+  label(info, 111, 0, lang.options, 0, 6);
   copyBlock(0, 17, info, 5);
   const menuBtn = (which, big) => {
     const wide = big ? 80 : 64;
     const line = board(wide, 16, 3);
-    const t = which ? '2P LINK' : '1P CPU';
-    const textWidth = 6 * t.length - 1,
-      tx = (wide - textWidth) >> 1;
     for (let y = 0; y < 16; y++) {
       const l = y < 3 ? 3 - y : y > 12 ? y - 12 : 0;
       rect(line, l, y, wide - 2 * l, 1, big ? 1 : 3);
@@ -109,13 +120,42 @@ export function opening(reduce, { data, define }) {
         line[0][x] = 0;
         line[15][x] = 2;
       }
+      // Leave at least one pixel between the arrows and a full row of kana or Hangul.
+      const inset = localized ? 2 : 6;
       for (let j = 0; j < 7; j++) {
-        rect(line, 6, 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
-        rect(line, wide - 7 - Math.min(j, 6 - j), 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
+        rect(line, inset, 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
+        rect(line, wide - inset - 1 - Math.min(j, 6 - j), 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
       }
     }
-    ink(line, tx + 1, 6, t, big ? 3 : 2);
-    ink(line, tx, 5, t, 0);
+    if (localized && !big) {
+      const japanese = lang.code === 'ja';
+      const w = japanese ? 60 : 50,
+        h = japanese ? 14 : 11;
+      const title = reduce(
+        source + (which ? 'with_friend' : 'with_computer'),
+        w,
+        h,
+        'player-label',
+      );
+      if (japanese) playerNumber(title, which);
+      const x = (wide - w) >> 1,
+        y = (16 - h) >> 1;
+      copy(
+        line,
+        title.map((row) => row.map((c) => (c === 0 ? 2 : 4))),
+        x + 1,
+        y + 1,
+        4,
+      );
+      copy(line, title, x, y, 4);
+    } else {
+      const text = lang.players[which];
+      const tx = (wide - textWidth(text)) >> 1;
+      const type = lineOfText(text, 0, 4);
+      const shadow = type.map((row) => row.map((c) => (c === 0 ? (big ? 3 : 2) : 4)));
+      copy(line, shadow, tx + 1, 5, 4);
+      copy(line, type, tx, 4, 4);
+    }
     return line;
   };
   const m1 = menuBtn(0, true),
@@ -124,12 +164,12 @@ export function opening(reduce, { data, define }) {
     s2 = menuBtn(1, false);
   copyBlock(5, 9, m1, 6);
   copyBlock(6, 11, s2, 7);
-  data('front_map', order);
+  assets.menu = order;
   data('front_attr', colors);
   const b0 = index(s1, tileset),
     b1 = index(m2, tileset);
   const bg = (x, y) => (x % 5) + (y % 5) * 5;
-  data('second_map', [
+  assets.pair = [
     bg(5, 9),
     ...b0.slice(0, 8).map((x) => x + 128),
     bg(14, 9),
@@ -137,14 +177,13 @@ export function opening(reduce, { data, define }) {
     ...b0.slice(8).map((x) => x + 128),
     bg(14, 10),
     ...b1.map((x) => x + 128),
-  ]);
+  ];
   data('second_attr', [
     ...[0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0],
     ...Array(20).fill(6),
   ]);
   if (tileset.tiles.length > 128) throw Error('title tiles ' + tileset.tiles.length);
-  define('SHARED_TILES', tileset.tiles.length);
-  data('common_tiles', tileset.tiles);
+  assets.common = tileset.tiles;
   const palettes = pal(
     'fafd71 a9ae1c 289432 123c1a  fff738 f12615 289432 123c1a  ffed16 a9ae1c 289432 123c1a  fbf8e6 8dd6a3 2c6340 0b201f  20eeed 79ffb1 023131 113c25  fffee4 ffc755 3a6545 0d2f27 fff7bd e92d19 9a150f 361622  fff7c3 3ac851 922926 102f22',
   );
@@ -184,15 +223,15 @@ export function opening(reduce, { data, define }) {
   );
   // The loop starts at page 72. Its 360 pages let the 40-pixel mosaic and nine-step pulse
   // wrap together without a jump.
-  const buf = Buffer.alloc(TITLE_PAGES * PAGE_BYTES);
+  const pages = [];
   const pulse = [20, 22, 25, 27, 30, 27, 25, 22, 20];
   const variants = new Map();
   function stamp(a, id, w, h, x0, y0, style) {
     const k = id + '-' + w;
     let art = variants.get(k);
     if (!art) {
-      if (originalLettering) art = reduce(id, w, h, style);
-      else art = style === 'emblem' ? badge(reduce, w, h) : wordmark(w, h);
+      if (style === 'emblem') art = badge(reduce, w, h, lang);
+      else art = localized ? reduce(id, w, h, style) : wordmark(w, h, lang);
       variants.set(k, art);
     }
     for (let j = 0; j < h; j++)
@@ -203,7 +242,7 @@ export function opening(reduce, { data, define }) {
           y = y0 + j;
         put(a, x + 1, y + 1, 3);
         if (style !== 'emblem') {
-          if (!originalLettering) {
+          if (!localized) {
             put(a, x + 1, y, 3);
             put(a, x, y + 1, 3);
             put(a, x - 1, y + 1, 3);
@@ -232,23 +271,23 @@ export function opening(reduce, { data, define }) {
       b = section(0, 0, 56, 56),
       c = section(56, 32, 104, 32);
     const w = Math.round(((f < 30 ? f : pulse[(f + 1) % 9]) * 56) / 30);
-    if (w) stamp(b, 'messages/ja/fight', w, w, 28 - (w >> 1), 28 - (w >> 1), 'emblem');
+    if (w) stamp(b, source + 'fight', w, w, 28 - (w >> 1), 28 - (w >> 1), 'emblem');
     if (f > 30) {
       let t = f <= 44 ? Math.round(((195 - 15 * (f - 30)) * 10) / 27) : 0;
       let u =
         f <= 44 || f > 71
           ? 102
           : Math.round(((f <= 55 ? 200 - (f - 44) * 15 : 40 + (f - 55) * 15) * 10) / 27);
-      stamp(c, 'messages/ja/pikachu_volleyball', u, 30, t, 1, 'logotype');
+      stamp(c, source + 'pikachu_volleyball', u, 30, t, 1, 'logotype');
     }
-    let offset = f * PAGE_BYTES;
-    for (const v of [a, b, c])
-      for (let y = 0; y < v.length; y += 8)
-        for (let x = 0; x < v[0].length; x += 8) {
-          buf.set(tile(v, x, y), offset);
-          offset += 16;
-        }
-    if (offset !== f * PAGE_BYTES + 126 * 16) throw Error('opening page size');
+    pages.push(
+      [a, b, c].map((layer) => {
+        const bytes = [];
+        for (let y = 0; y < layer.length; y += 8)
+          for (let x = 0; x < layer[0].length; x += 8) bytes.push(...tile(layer, x, y));
+        return Buffer.from(bytes);
+      }),
+    );
   }
-  write('build/opening.bin', buf);
+  return { assets, pages };
 }

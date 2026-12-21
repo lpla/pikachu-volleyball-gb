@@ -43,7 +43,8 @@ build/atlas.o: build/art.h build/art.inc
 build/video.o build/sprites.o: build/art.h src/video.h
 build/video.o: src/beach.h
 build/sprites.o build/sound.o: src/physics.h
-build/front.o: build/opening.h build/opening.inc
+build/front.o build/pages.o build/options.o build/video.o: src/language.h build/opening.h
+build/front.o: build/opening.inc
 build/lighting.o: build/fades.inc
 build/sound.o: build/audio.h
 build/match.o: src/round.h
@@ -87,7 +88,7 @@ reference: unit build/host build/host-fast build/flight.bin build/shots.bin buil
 	node tests/oracle.mjs "$(REF)"
 
 # Run the final ROM. The optional capture target records the same runs.
-build/sameboy: tests/sameboy.c $(OBSERVERS) build/opening.h build/opening.inc | build
+build/sameboy: tests/sameboy.c $(OBSERVERS) build/art.h build/opening.h build/opening.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/sameboy.c $(EMU_LIB)
 build/cable: tests/cable.c $(OBSERVERS) src/link.h | build
 	$(CC) $(EMU_CFLAGS) -o $@ tests/cable.c $(EMU_LIB)

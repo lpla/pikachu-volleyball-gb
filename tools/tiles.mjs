@@ -1,3 +1,4 @@
+import wide from './font/glyphs.json' with { type: 'json' };
 // Drawing primitives independent of the atlas, cartridge and FFmpeg. Each image is an
 // array of rows of color indices. Composition can use 4 for transparency. The final tile
 // accepts only 0..3.
@@ -59,17 +60,38 @@ const font = {
   '-': [0, 0, 0, 31, 0, 0, 0],
   '+': [0, 4, 4, 31, 4, 4, 0],
   '.': [0, 0, 0, 0, 0, 6, 6],
+  '?': [14, 17, 1, 2, 4, 0, 4],
   '!': [4, 4, 4, 4, 4, 0, 4],
   '/': [1, 1, 2, 4, 8, 16, 16],
 };
-function label(a, x, y, text, c = 0) {
+Object.assign(font, {
+  Ñ: [13, 18, 17, 25, 21, 19, 17, 17],
+  Í: [2, 4, 14, 4, 4, 4, 4, 14],
+  Ú: [2, 4, 17, 17, 17, 17, 17, 14],
+  Ó: [2, 4, 14, 17, 17, 17, 17, 14],
+  '¡': [4, 0, 4, 4, 4, 4, 4],
+  '¿': [4, 0, 4, 8, 16, 17, 14],
+});
+export function textWidth(text, step = 6) {
+  return [...text].reduce((n, c) => n + (wide[c] ? 8 : step), 0);
+}
+function label(a, x, y, text, c = 0, step = 8) {
   for (const ch of text) {
-    font[ch].forEach((bits, j) => {
-      for (let i = 0; i < 5; i++) if (bits & (16 >> i)) put(a, x + i, y + j, c);
+    const rows = wide[ch] ? Buffer.from(wide[ch], 'hex') : font[ch];
+    if (!rows) throw Error('Missing glyph ' + ch);
+    const width = wide[ch] ? 8 : 5;
+    rows.forEach((bits, j) => {
+      for (let i = 0; i < width; ++i) if (bits & (1 << (width - 1 - i))) put(a, x + i, y + j, c);
     });
-    x += 8;
+    x += width === 8 ? 8 : step;
   }
 }
+export function lineOfText(text, color = 0, bg = 3) {
+  const shape = board(textWidth(text), 8, bg);
+  label(shape, 0, 0, text, color, 6);
+  return shape;
+}
+
 // Two bytes per row, low plane then high plane. Bit 7 is the leftmost pixel. A row of
 // 0,1,2,3,0,1,2,3 encodes as $55,$33. Try tests/tools.mjs.
 function tile(a, x, y) {

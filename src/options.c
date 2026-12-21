@@ -1,7 +1,8 @@
-/* The front menu keeps the original one or two player choice. These four rows cover side
- * selection, speed, scoring and sound on the handheld. */
+/* The front menu keeps the original one or two player choice. Options are
+ * local to this console except for link speed and scoring, which P1 sends to P2. */
 #include <gb/gb.h>
 #include "game.h"
+#include "language.h"
 #include "probe.h"
 #include "timing.h"
 #include "front.h"
@@ -9,21 +10,37 @@
 #include "sound.h"
 #include "video.h"
 
-enum { MODE_ROW, SPEED_ROW, POINTS_ROW, AUDIO_ROW };
+enum { MODE_ROW, SPEED_ROW, POINTS_ROW, AUDIO_ROW, LANGUAGE_ROW, ROW_COUNT };
 uint8_t cursor = 0;
 
+/* Each value is an eight-tile strip, including trailing blanks. Keeping
+ * the glyphs in the language bank makes the drawing cost independent of
+ * the script. tools/ui.mjs packs these strips in the same order. */
+enum {
+    MODE_FIRST = 0,
+    SPEED_FIRST = 5,
+    SCORE_FIRST = 8,
+    SOUND_FIRST = 12,
+    LANGUAGE_NAME = 16,
+    CURSOR = 17,
+    BLANK = 18
+};
+
 static void update_options(void) {
-    /* Pad each choice with spaces to erase the old value without reloading all 360 visible
-     * tiles. */
-    static const char *const modes[] = {"1P LEFT ", "1P RIGHT", "LINK P1 ", "LINK P2 ", "DEMO    "};
-    static const char *const sounds[] = {"ALL  ", "SFX  ", "BGM  ", "OFF  "};
-    for (uint8_t row = 0; row < 4; ++row) {
-        text_at(1, 2 * row + 9, row == cursor ? ">" : " ");
+    uint8_t values[] = {MODE_FIRST + play_mode,
+                        SPEED_FIRST + (hz == 20   ? 0
+                                       : hz == 25 ? 1
+                                                  : 2),
+                        SCORE_FIRST + goal / 5, SOUND_FIRST + audio, LANGUAGE_NAME};
+    SWITCH_ROM(UI_BANK);
+    for (uint8_t row = 0; row < ROW_COUNT; ++row) {
+        uint8_t y = 2 * row + 7;
+        __critical {
+            set_bkg_tiles(1, y, 1, 1, UI_CHOICES + (row == cursor ? CURSOR : BLANK) * 8);
+            set_bkg_tiles(11, y, 8, 1, UI_CHOICES + values[row] * 8);
+        }
     }
-    text_at(11, 9, modes[play_mode]);
-    text_at(11, 11, hz == 20 ? "20 FPS" : hz == 25 ? "25 FPS" : "30 FPS");
-    text_at(11, 13, goal == 15 ? "15   " : goal == 10 ? "10   " : goal == 5 ? "5    " : "FREE ");
-    text_at(11, 15, sounds[audio]);
+    SWITCH_ROM(1);
 }
 
 void options_screen(void) {
@@ -46,12 +63,16 @@ void options_frame(void) {
         fade_select(controllers[play_mode]);
         return;
     }
-    if (edge & (J_UP | J_DOWN | J_SELECT | J_RIGHT | J_LEFT | J_B)) {
+    if (edge & J_B) {
+        return_to_title();
+        return;
+    }
+    if (edge & (J_UP | J_DOWN | J_SELECT | J_RIGHT | J_LEFT)) {
         idle = 0;
         if (edge & J_UP) {
-            cursor = (cursor + 3) & 3;
+            cursor = cursor ? cursor - 1 : ROW_COUNT - 1;
         } else if (edge & (J_DOWN | J_SELECT)) {
-            cursor = (cursor + 1) & 3;
+            cursor = cursor == ROW_COUNT - 1 ? 0 : cursor + 1;
         } else {
             uint8_t next = !(edge & J_LEFT);
             switch (cursor) {
@@ -65,6 +86,10 @@ void options_frame(void) {
             case POINTS_ROW:
                 goal = next ? (goal == 15 ? 0 : goal + 5) : (goal == 0 ? 15 : goal - 5);
                 break;
+            case LANGUAGE_ROW:
+                change_language(next);
+                options_screen();
+                return;
             case AUDIO_ROW:
                 audio = (audio + (next ? 1 : 3)) & 3;
                 break;

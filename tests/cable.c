@@ -110,6 +110,11 @@ static bool mark(GB_gameboy_t *gb, uint16_t addr, uint8_t val) {
 }
 static unsigned keys(Unit *u, int side) {
     if (u->skip) {
+        /* P1 keeps English. P2 selects Japanese at the studio screen.
+         * The language must never become part of the serial protocol. */
+        if (side && R(language) == 0) {
+            return KEY_RIGHT;
+        }
         return KEY_SELECT;
     }
     unsigned n = u->active ? u->match : u->frames;
@@ -205,6 +210,7 @@ int main(int argc, char **argv) {
     int ok = unit[0].ticks == unit[1].ticks && unit[0].ticks > 100;
     for (int i = 0; i < 2; i++) {
         Unit *u = &unit[i];
+        assert(R(language) == i);
         printf("P%d %s linked=%u ticks=%u paused_frames=%u hz=%d goal=%d bits=%u timeout=%d\n",
                i + 1, argv[5 + i], u->connected, u->ticks, u->pause, R(hz), R(goal), bits,
                R(link_status) == DISCONNECTED);

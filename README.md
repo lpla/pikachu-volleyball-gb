@@ -10,6 +10,15 @@ The same 2 MiB ROM runs at normal CPU speed on both systems. It uses four
 shades on Game Boy and color palettes on Game Boy Color. The cartridge uses
 MBC5 and needs no save RAM or battery.
 
+## Choose a language
+
+Press **←** or **→** on the title screen, or change **Language** in Options.
+The order is English → 日本語 → 한국어 → 中文 (Traditional Chinese) → Español.
+From English, press **→** once for Japanese or **←** once for Spanish.
+
+To see the entire Japanese opening, press **→** while the studio logo is
+on screen. The game remembers your choice until you reset or power off.
+
 ## Play
 
 Press **Start** to skip the intro, then **Start** again to play on the left
@@ -28,16 +37,18 @@ screen idle to watch a demo.
 | Select | Leave a paused game, demo or link session |
 
 Press **Select** during the intro or at the title to open **Options**.
-Use ↑ / ↓ to choose a row, ← / → to change it, then **A** or **Start** to play.
+Use ↑ / ↓ to choose a row and ← / → to change its value. Press **B** to
+return to the title, or **A** or **Start** to play.
 You can switch sides, set the speed to 20, 25 or 30 ticks per second, play
 to 5, 10 or 15 points, or choose `FREE` for practice. Sound options are
 `ALL`, `SFX`, `BGM` and `OFF`.
 
 ### Two players
 
-Connect two systems running the same ROM. Choose `2P LINK` on both, then set
-one to `LINK P1` and the other to `LINK P2`. Choose the speed and winning
-score on P1 and press **Start** on both. Either player can pause or resume.
+Connect two systems running the same ROM. Each player can use a different
+language. Choose the second option (`2P LINK`) on both title screens, then
+set one system to `LINK P1` and the other to `LINK P2`. Choose the speed and
+winning score on P1 and press **Start** on both. Either player can pause or resume.
 If `LINK LOST` appears, press **Select** on both systems and reconnect.
 
 ## Build
@@ -65,5 +76,8 @@ and Satoshi Takenouchi. This port adapts the physics, computer opponents,
 graphics, music and sound effects from
 [Kyutae Lee’s reconstruction](https://github.com/gorisanson/pikachu-volleyball).
 
+Some menu and in-game characters come from [Fusion Pixel](https://github.com/TakWolf/fusion-pixel-font).
+The [font license and credits](tools/font/OFL.txt) apply to that subset.
+
 This is an independent fan project. The upstream [package manifest](https://github.com/gorisanson/pikachu-volleyball/blob/6bc096ad9e25137ae27eb536a6eac1d056be7506/package.json)
-lists `UNLICENSED`. No license to third-party material is granted here.
+lists `UNLICENSED`. This port grants no rights to the original game or its assets.

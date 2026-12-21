@@ -17,24 +17,30 @@ uint8_t play_mode, goal, hz, audio, screen, paused;
 uint8_t held, edge, pending, pad;
 uint16_t idle;
 
-/* The audio timer also wakes HALT. Read the VBlank flag with interrupts masked so VBlank
- * cannot slip between testing the flag and going to sleep. EI takes effect after the
- * following instruction. GBDK updates __vbl_done in its VBlank handler. */
+/* GBDK sets __vbl_done in the VBlank handler. The timer and LCD interrupts
+ * wake HALT too, so check the flag after each wakeup.
+ *
+ * Keep IME off through HALT. With EI immediately before HALT, an interrupt
+ * already pending at HALT can return to HALT itself. The CPU then sleeps
+ * until the next timer tick, losing up to 16,384 T-cycles. A pending
+ * interrupt with IME off can fetch the first byte after HALT twice, so
+ * make it a harmless NOP. The second NOP lets EI take effect before DI
+ * masks interrupts for the flag test. */
 // clang-format off
 static void frame_sync(void) __naked {
     __asm
+        di
         xor a
         ldh (__vbl_done),a
 00901$:
+        halt
+        nop
+        ei
+        nop
         di
         ldh a,(__vbl_done)
         or a
-        jr nz,00902$
-        ei
-        halt
-        nop
-        jr 00901$
-00902$:
+        jr z,00901$
         ei
         ret
     __endasm;
