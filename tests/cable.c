@@ -1,6 +1,10 @@
 /* Two independent emulator cores. The consoles exchange serial bits only. They share
  * neither cartridge state nor frame boundaries. */
 #include <sameboy/gb.h>
+#include "game.h"
+#include "modes.h"
+#define EXTRA_WATCHED(X)                                                                           \
+    X(paired) X(leg) X(human_right) X(human_total) X(opponent_total) X(mode_page)
 #include "cartridge.h"
 #include "link.h"
 #include "keys.h"
@@ -10,16 +14,18 @@
 
 typedef struct {
     GB_gameboy_t *gb;
-    uint64_t time;
+    uint64_t time, last_vblank, begin;
+    unsigned peak;
     unsigned frames, match, ticks, pause, connected;
-    unsigned winning_tick, returned_after;
+    unsigned winning_tick, returned_after, results, result_frame;
     Cartridge view;
     uint32_t pixels[160 * 144];
     bool vbl, ready, active, skip;
     FILE *out;
 } Unit;
 static Unit unit[2];
-static bool line, unplug, test_finish;
+static bool line, unplug, test_finish, two_legs, host_effects;
+static unsigned host_music;
 static unsigned bits, split;
 #define R(k) (*u->view.k)
 #define R16(k) word_at(u->view.k)
@@ -39,6 +45,11 @@ static bool done(GB_gameboy_t *gb) {
     if (unplug) {
         return true;
     }
+    /* A missed first bit can still yield a byte with a valid header.
+     * Check the receiver itself, including consecutive 30 Hz ticks. */
+    if (*unit[0].view.link_status == CONNECTED) {
+        assert(GB_safe_read_memory(unit[1].gb, 0xff02) & 0x80);
+    }
     bool ret = GB_serial_get_data_bit(unit[1].gb);
     GB_serial_set_data_bit(unit[1].gb, line);
     return ret;
@@ -48,6 +59,7 @@ static void blank(GB_gameboy_t *gb, GB_vblank_type_t type) {
         return;
     }
     Unit *u = unit + (gb == unit[1].gb);
+    u->last_vblank = u->time;
     if (u->skip) {
         u->vbl = true;
     }
@@ -71,14 +83,36 @@ static bool mark(GB_gameboy_t *gb, uint16_t addr, uint8_t val) {
     }
     Unit *u = unit + (gb == unit[1].gb);
     switch (val) {
+    case SCREEN_LOADING:
+        u->begin = 0;
+        break;
+    case FRAME_BEGIN:
+        if (u->active && R(screen) == MATCH) {
+            u->begin = u->last_vblank;
+        }
+        break;
+    case FRAME_END:
+        if (u->begin) {
+            unsigned elapsed = (u->time - u->begin) / 2;
+            if (elapsed > u->peak) {
+                u->peak = elapsed;
+            }
+            assert(u->last_vblank == u->begin && elapsed < 70224);
+            u->begin = 0;
+        }
+        break;
     case STUDIO_VISIBLE:
-        if (u->winning_tick) {
+        u->skip = true;
+        break;
+    case TITLE_INTERACTIVE:
+        if (u->skip) {
+            u->skip = false;
+            u->ready = true;
+        } else if (u->winning_tick) {
             u->returned_after = u->ticks - u->winning_tick;
             u->ready = false;
             u->active = false;
-            break;
         }
-        u->skip = true;
         break;
     case TITLE_FADING:
         u->ready = false;
@@ -87,6 +121,21 @@ static bool mark(GB_gameboy_t *gb, uint16_t addr, uint8_t val) {
         u->skip = false;
         u->ready = true;
         u->active = false;
+        break;
+    case MODES_VISIBLE:
+        if (two_legs) {
+            assert(R(paired) && R(leg) == u->results);
+            assert(R(human_right) == ((gb == unit[1].gb) ^ R(leg)));
+            assert(R(mode_page) == (u->results ? COMPLETE : SWITCH_SIDES));
+            if (u->results) {
+                assert(R(human_total) == 29 && R(opponent_total) == 29);
+            } else {
+                assert(R(human_total) == (gb == unit[1].gb ? 15 : 14));
+            }
+            u->result_frame = u->frames;
+            u->results++;
+            u->active = false;
+        }
         break;
     case COURT_VISIBLE:
         u->ready = true;
@@ -101,6 +150,8 @@ static bool mark(GB_gameboy_t *gb, uint16_t addr, uint8_t val) {
         fprintf(u->out, "W %u\n", R(server));
         break;
     case STEP_END: {
+        assert(R(hz) == 30 && R(goal) == 15 && R(paired) == two_legs);
+        assert(R(audio) == host_music && R(effects) == host_effects);
         ++u->ticks;
         record_step(u->out, &u->view, read_input(u->view.in1), read_input(u->view.in2));
         break;
@@ -110,33 +161,71 @@ static bool mark(GB_gameboy_t *gb, uint16_t addr, uint8_t val) {
 }
 static unsigned keys(Unit *u, int side) {
     if (u->skip) {
-        /* P1 keeps English. P2 selects Japanese at the studio screen.
-         * The language must never become part of the serial protocol. */
-        if (side && R(language) == 0) {
-            return KEY_RIGHT;
-        }
-        return KEY_SELECT;
+        return KEY_START;
     }
     unsigned n = u->active ? u->match : u->frames;
+    if (!u->active && u->results) {
+        /* Confirm at different times to exercise the second handshake. */
+        return n - u->result_frame == (side ? 25 : 8) ? KEY_A : 0;
+    }
     if (!u->active) {
-        if (n == 6 || n == 13 || (side && n == 20)) {
-            return KEY_RIGHT;
+        /* Visit Options first. P2 changes only language and keeps
+         * local defaults until the host sends the match settings. */
+        if (n == 6) {
+            return KEY_UP;
         }
-        if (!side && (n == 27 || n == 41)) {
+        if (n == 13) {
+            return KEY_A;
+        }
+        if (side) {
+            if (n == 20) {
+                return KEY_UP;
+            }
+            if (n == 27) {
+                return KEY_RIGHT;
+            }
+            if (n == 34) {
+                return KEY_B;
+            }
+            if (n == 41 || n == 48 || n == 62) {
+                return KEY_DOWN;
+            }
+            if (n == 55) {
+                return KEY_A;
+            }
+            if (n == 69) {
+                assert(R(screen) == PICK_ROLE && R(cursor) == 1 && R(language) == 1);
+                assert(R(hz) == 25 && R(audio) == PCM_AUDIO && R(effects));
+                return KEY_START;
+            }
+            return 0;
+        }
+        if (n == 27 || n == 41 || n == 55 || n == 76 || n == 83) {
             return KEY_DOWN;
         }
-        if (!side && n == 34) {
+        if ((two_legs && n == 20) || n == 34 || (!host_effects && n == 62)) {
             return KEY_RIGHT;
         }
-        if (!side && (n == 48 || (test_finish && n == 55))) {
-            return KEY_LEFT;
+        if (n == 48 && host_music != PCM_AUDIO) {
+            return host_music == GB_AUDIO ? KEY_RIGHT : KEY_LEFT;
         }
-        return n == (side ? 30 : 62) ? KEY_START : 0;
+        if (n == 69) {
+            return KEY_B;
+        }
+        if (n == 90) {
+            return KEY_A;
+        }
+        return n == 97 ? KEY_START : 0;
     }
     if (test_finish) {
         /* Both players move to the net so the serves land untouched. P2, the external
          * clock peer, is the only one to press B after the last point. Both systems must
          * return well before the automatic exit. */
+        /* Each serve lands untouched. The right side wins 15-14 both
+         * times, so swapping sides must produce a 29-29 draw. */
+        if (two_legs) {
+            return (side ^ R(leg)) ? KEY_LEFT : KEY_RIGHT;
+        }
         if (u->winning_tick && u->ticks - u->winning_tick >= 75) {
             return side ? KEY_B : 0;
         }
@@ -152,10 +241,14 @@ static unsigned keys(Unit *u, int side) {
            ((n % (side ? 83 : 91)) < 8 ? KEY_A : 0) | ((n % (side ? 27 : 33)) == 5 ? KEY_B : 0);
 }
 int main(int argc, char **argv) {
-    test_finish = argc == 10 && !strcmp(argv[9], "--finish");
+    bool gb_legs = argc == 10 && !strcmp(argv[9], "--gb-legs");
+    two_legs = gb_legs || (argc == 10 && !strcmp(argv[9], "--legs"));
+    test_finish = two_legs || (argc == 10 && !strcmp(argv[9], "--finish"));
+    host_music = gb_legs ? GB_AUDIO : two_legs ? PCM_AUDIO : test_finish ? MUSIC_OFF : GB_AUDIO;
+    host_effects = two_legs;
     if (argc != 9 && !test_finish) {
-        fprintf(stderr,
-                "cable ROM NOI BOOT1 BOOT2 dmg|cgb dmg|cgb frame_limit prefix [--finish]\n");
+        fprintf(stderr, "cable ROM NOI BOOT1 BOOT2 dmg|cgb dmg|cgb frame_limit prefix "
+                        "[--finish|--legs|--gb-legs]\n");
         return 2;
     }
     char path[512];
@@ -187,8 +280,11 @@ int main(int argc, char **argv) {
         int side = unit[0].time > unit[1].time;
         Unit *u = &unit[side];
         u->time += GB_run(u->gb);
-        /* STUDIO_VISIBLE ends VBlank counting. Check here so the observer cannot drift
+        /* TITLE_INTERACTIVE ends VBlank counting. Check here so the observer cannot drift
          * into another automatic match. */
+        if (two_legs && unit[0].results == 2 && unit[1].results == 2) {
+            break;
+        }
         if (test_finish && unit[0].returned_after && unit[1].returned_after) {
             break;
         }
@@ -211,15 +307,27 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 2; i++) {
         Unit *u = &unit[i];
         assert(R(language) == i);
-        printf("P%d %s linked=%u ticks=%u paused_frames=%u hz=%d goal=%d bits=%u timeout=%d\n",
-               i + 1, argv[5 + i], u->connected, u->ticks, u->pause, R(hz), R(goal), bits,
-               R(link_status) == DISCONNECTED);
-        if (test_finish) {
-            printf("P%d returned_after=%u\n", i + 1, u->returned_after);
-            if (u->returned_after < 75 || u->returned_after > 80 || R(goal) != 5) {
+        /* After a single match P2 must regain its own preferences. */
+        bool restored = i && u->returned_after;
+        assert(R(audio) == (restored ? PCM_AUDIO : host_music));
+        assert(R(effects) == (restored ? 1 : host_effects));
+        printf(
+            "P%d %s linked=%u ticks=%u paused_frames=%u hz=%d goal=%d bits=%u timeout=%d peak=%u\n",
+            i + 1, argv[5 + i], u->connected, u->ticks, u->pause, R(hz), R(goal), bits,
+            R(link_status) == DISCONNECTED, u->peak);
+        if (two_legs) {
+            printf("P%d legs=%u total=%u-%u\n", i + 1, u->results, R(human_total),
+                   R(opponent_total));
+            if (u->results != 2 || R(goal) != 15 || R(hz) != 30) {
                 ok = 0;
             }
-        } else if (!u->pause || R(link_status) != DISCONNECTED || R(hz) != 30 || R(goal) != 10) {
+        } else if (test_finish) {
+            printf("P%d returned_after=%u\n", i + 1, u->returned_after);
+            if (u->returned_after < 75 || u->returned_after > 80 || R(goal) != 15 ||
+                R(hz) != (i ? 25 : 30)) {
+                ok = 0;
+            }
+        } else if (!u->pause || R(link_status) != DISCONNECTED || R(hz) != 30 || R(goal) != 15) {
             ok = 0;
         }
         fclose(u->out);

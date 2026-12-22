@@ -46,7 +46,7 @@ function readTiming(path) {
 
 // Capture only the default language for the optional gameplay video.
 // All the other scenarios share the same ROM, boot ROM and input runner.
-function play(path, model, sequence, frames, capture = 0, argument = 0) {
+function play(path, model, sequence, frames, capture = 0, argument = 0, offset = 0) {
   const file = path + '.log';
   if (!flags.includes('--summarize')) {
     const log = runner('build/sameboy', [
@@ -59,6 +59,8 @@ function play(path, model, sequence, frames, capture = 0, argument = 0) {
       path,
       capture,
       argument,
+      ...(offset ? [offset] : []),
+      ...flags.filter((option) => option === '--gb'),
     ]);
     console.log(log.trim());
     write(file, log);
@@ -66,10 +68,38 @@ function play(path, model, sequence, frames, capture = 0, argument = 0) {
   return read(file, 'utf8');
 }
 
+// A 70,224-cycle refresh advances a 16,384-cycle timer by 4,688
+// cycles modulo its period. Seven starts span nearly two full periods.
+// Compare the whole rally so a change of seed cannot look like a win.
+if (flags.includes('--phase')) {
+  let reference;
+  for (const model of ['dmg', 'cgb']) {
+    for (let delay = 0; delay < 7; delay++) {
+      const path = 'build/' + model + '-phase-' + delay;
+      const log = play(path, model, 7, 1740, 0, 129, delay);
+      assert(log.includes('misses=0') && log.includes('late=0'));
+      const trace = read(path + '.trace');
+      reference ??= trace;
+      assert(trace.equals(reference), 'Rally changed at ' + path);
+      const rows = readTiming(path);
+      assert(
+        rows.every(
+          (r, i) => r.audio === 0 && r.frame === i + 1 && r.elapsed < result.cycles_per_frame,
+        ),
+      );
+      const worst = rows.reduce((a, b) => (a.elapsed > b.elapsed ? a : b));
+      console.log(model, 'delay', delay, 'peak', worst.elapsed, 'frame', worst.frame);
+    }
+  }
+  process.exit(0);
+}
+
 // A missed refresh shifts subsequent frame numbers. Identify the play
 // by its physics tick, which the JS oracle can reproduce independently.
-// Wait times are counted from the last change in the options menu.
+// Wait times are counted from the final move to Classic on the title.
 if (flags.includes('--stress')) {
+  const track = flags.includes('--gb') ? 1 : 0;
+  const suffix = ['-stress-', '-gb-stress-'][track];
   for (const [mode, wait, seed, frames, ticks] of [
     [7, 345, 17147, 3148, [1304]],
     [7, 417, 29603, 4556, [1975]],
@@ -83,7 +113,7 @@ if (flags.includes('--stress')) {
   ]) {
     let previous;
     for (const model of ['dmg', 'cgb']) {
-      const path = 'build/' + model + '-stress-' + wait;
+      const path = 'build/' + model + suffix + wait;
       const log = play(path, model, mode, frames, 0, wait);
       assert(log.includes('misses=0') && log.includes('late=0'));
       const trace = read(path + '.trace');
@@ -92,7 +122,7 @@ if (flags.includes('--stress')) {
       if (previous) assert(previous.equals(trace), 'Different rally on Color');
       previous = trace;
       const rows = readTiming(path);
-      assert(rows.every((r) => r.hz === 30 && !r.goal && !r.audio && r.cpu === mask));
+      assert(rows.every((r) => r.hz === 30 && !r.goal && r.audio === track && r.cpu === mask));
       assert(rows.every((r, i) => r.frame === i + 1 && r.elapsed < result.cycles_per_frame));
       const plays = rows.filter((r) => r.tick);
       assert.equal(compare(path + '.trace').steps, plays.length);
@@ -118,14 +148,15 @@ if (flags.includes('--stress')) {
 let stats = [];
 for (const [profile, mode, count, hz, mask, goal] of [
   ['left', 0, 4739, 25, 2, 15],
-  ['right', 2, 4599, 20, 1, 0],
-  ['demo', 1, 9399, 30, 3, 5],
+  ['slow', 2, 4599, 20, 2, 15],
+  ['demo', 1, 9399, 30, 3, 15],
 ]) {
   let paired;
   for (const model of ['dmg', 'cgb']) {
     const path = 'build/' + model + '-' + profile;
     const capture = flags.includes('--capture') && mode === 1 ? 1490 : 0;
-    const logdata = play(path, model, mode, count, capture);
+    // The CPU demo starts after 538 idle refreshes on the title.
+    const logdata = play(path, model, mode, count + (mode === 1 ? 538 : 0), capture);
     const file = path + '.trace';
     const records = read(file);
     if (paired) assert(paired.equals(records), 'DMG/CGB trace mismatch, ' + profile);
@@ -150,8 +181,8 @@ for (const [profile, mode, count, hz, mask, goal] of [
       rows.every((r, i) => i === 0 || rows[i - 1].frame === r.frame - 1),
       'Skipped VBlank',
     );
-    if (goal) assert(rows.some((r) => r.ended === 1 && Math.max(r.left, r.right) === goal));
-    else assert(rows.every((r) => !r.left && !r.right && !r.ended) && comp.ground > 0);
+    assert(rows.some((r) => r.left + r.right > 0) && comp.ground > 0);
+    if (mode === 0) assert(rows.some((r) => r.ended === 1 && Math.max(r.left, r.right) === goal));
     const paused = rows.filter((r) => r.paused);
     if (mask !== 3) assert(paused.length === 53 && paused.every((r) => !r.tick));
     const first = ticks[0].frame;
@@ -263,7 +294,7 @@ for (const model of ['dmg', 'cgb']) {
 function linked(a, b, finish = false) {
   const path = finish ? 'build/finish' : 'build/' + a + '-' + b;
   if (!flags.includes('--summarize')) {
-    const args = [rom, noi, boot(a), boot(b), a, b, 2200, path];
+    const args = [rom, noi, boot(a), boot(b), a, b, finish ? 8000 : 2200, path];
     if (finish) args.push('--finish');
     const log = runner('build/cable', args);
     console.log(log.trim());

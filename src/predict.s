@@ -308,13 +308,73 @@ predict_init_budget:
     ; Match the physics.js loop bound. The low counter expires after 232 steps, then three
     ; more times after 256. Total 232 + 3*256 = 1000.
     ld a,#232
-    ld (budget_lo),a
+    ldh (budget_lo),a
     ld a,#4
-    ld (budget_hi),a
+    ldh (budget_hi),a
 predict_next_position:
     ld a,b
     cp #177
-    jr c,predict_vertical_step
+    ; Most of a long flight stays above the net. Let this path fall
+    ; through, keeping the less frequent checks out of the loop body.
+    jr nc,predict_check_net
+predict_vertical_step:
+    ; For positive vy, an 8-bit carry means the ball crossed the floor. For negative vy, a
+    ; missing carry means the ball crossed the ceiling, which sets vy to +1.
+    bit 7,c
+    ld a,b
+    jr nz,predict_rising
+    add a,c
+    jr c,predict_land
+    cp #253
+    jr nc,predict_land
+    jr predict_apply_gravity
+predict_rising:
+    add a,c
+    jr c,predict_apply_gravity
+    ld c,#1
+    ld a,b
+    inc a
+predict_apply_gravity:
+    ld b,a
+    inc c
+    ldh a,(budget_lo)
+    dec a
+    ldh (budget_lo),a
+    jr z,predict_more_steps
+predict_horizontal_step:
+    add hl,de
+    ld a,h
+    or a
+    jr z,predict_next_position
+    dec a
+    jr nz,predict_reflect_x
+    ld a,l
+    cp #157
+    jr c,predict_next_position
+predict_reflect_x:
+    ; x + dx fell outside the court. Adding -dx twice gives x - dx.
+    xor a
+    sub e
+    ld e,a
+    sbc a,a
+    sub d
+    ld d,a
+    add hl,de
+    add hl,de
+    jr predict_next_position
+predict_more_steps:
+    ldh a,(budget_hi)
+    dec a
+    ldh (budget_hi),a
+    jr nz,predict_horizontal_step
+predict_land:
+    ld de,#20
+    add hl,de
+    ld c,l
+    ld b,h
+    ret
+
+predict_check_net:
     ld a,h
     or a
     jr nz,predict_vertical_step
@@ -354,64 +414,14 @@ predict_reverse_x:
     sbc a,a
     sub d
     ld d,a
-predict_vertical_step:
-    ; For positive vy, an 8-bit carry means the ball crossed the floor. For negative vy, a
-    ; missing carry means the ball crossed the ceiling, which sets vy to +1.
-    bit 7,c
-    ld a,b
-    jr nz,predict_rising
-    add a,c
-    jr c,predict_land
-    cp #253
-    jr nc,predict_land
-    jr predict_apply_gravity
-predict_rising:
-    add a,c
-    jr c,predict_apply_gravity
-    ld c,#1
-    ld a,b
-    inc a
-predict_apply_gravity:
-    ld b,a
-    inc c
-    ld a,(budget_lo)
-    dec a
-    ld (budget_lo),a
-    jr nz,predict_horizontal_step
-    ld a,(budget_hi)
-    dec a
-    ld (budget_hi),a
-    jr z,predict_land
-predict_horizontal_step:
-    add hl,de
-    ld a,h
-    or a
-    jp z,predict_next_position
-    dec a
-    jr nz,predict_reflect_x
-    ld a,l
-    cp #157
-    jp c,predict_next_position
-predict_reflect_x:
-    ; x + dx fell outside the court. Adding -dx twice gives x - dx.
-    xor a
-    sub e
-    ld e,a
-    sbc a,a
-    sub d
-    ld d,a
-    add hl,de
-    add hl,de
-    jp predict_next_position
-predict_land:
-    ld de,#20
-    add hl,de
-    ld c,l
-    ld b,h
-    ret
+    jr predict_vertical_step
 
 .area _DATA
 spare_x: .ds 1
+; _regular uses every register for position and velocity. Keep the
+; two-byte loop counter in high RAM so LDH saves eight T-cycles on
+; every simulated step, including the long flights over the net.
+.area _HRAM
 budget_lo: .ds 1
 budget_hi: .ds 1
 

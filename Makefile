@@ -9,14 +9,14 @@ EMU_CFLAGS := -std=gnu11 -O3 -Wall -Wextra -Isrc -I"$(SAMEBOY)/build/include"
 EMU_LIB := "$(SAMEBOY)/build/lib/libsameboy.a" -lm
 
 # Link order also determines code addresses in fixed ROM.
-PARTS := main options match pages video sprites physics atlas sound predict objects link sky vectors front lighting
+PARTS := main options match pages video sprites physics atlas sound score predict objects link sky vectors front lighting modes fonts scenery
 OBJS := $(addprefix build/,$(addsuffix .o,$(PARTS)))
-NATIVE := fades.inc opening.h opening.inc opening.bin art.h art.inc audio.h audio.bin
+NATIVE := fades.inc opening.h opening.inc opening.bin art.h art.inc audio.h audio.bin drums.bin
 ENGINE := src/physics.c src/physics.h src/player.inc src/remainders.h
 HOST := $(ENGINE) src/round.h tests/record.h tests/host.c
 OBSERVERS := tests/cartridge.h tests/record.h tests/keys.h src/probe.h src/physics.h
 CHECK_DEPS := all build/host build/host-fast build/sameboy build/cable build/coast
-.PHONY: all clean unit rally reference assets assets-check check capture music-check stress verify
+.PHONY: all clean unit rally reference assets assets-check check capture music-check arrangement-check stress stress-gb verify
 all: build/PikaVolley.gb
 
 build:
@@ -41,12 +41,31 @@ build/shots.bin: build/flight.bin
 build/physics.o: src/physics.h src/player.inc src/remainders.h
 build/atlas.o: build/art.h build/art.inc
 build/video.o build/sprites.o: build/art.h src/video.h
-build/video.o: src/beach.h
+build/video.o: src/beach.h src/game.h src/physics.h
 build/sprites.o build/sound.o: src/physics.h
 build/front.o build/pages.o build/options.o build/video.o: src/language.h build/opening.h
 build/front.o: build/opening.inc
-build/lighting.o: build/fades.inc
-build/sound.o: build/audio.h
+build/lighting.o: build/fades.inc build/stage-light.inc
+build/options.o build/link.o build/lighting.o build/video.o build/main.o build/match.o build/modes.o build/scenery.o: src/modes.h
+build/modes.o: build/labels.inc src/game.h src/physics.h src/probe.h src/front.h src/sound.h src/sky.h
+build/fonts.o build/modes.o: src/language.h build/opening.h
+build/fonts.o: src/video.h src/physics.h build/font.inc src/modes.h build/art.h
+build/scenery.o: build/stages.inc
+
+# Each generator emits two files. Name a primary target for Make 3.81.
+build/labels.inc: tools/modes.mjs tools/mode-text.mjs tools/tiles.mjs tools/languages.mjs tools/font/glyphs.json | build
+	node tools/modes.mjs
+build/font.inc: build/labels.inc
+	@test -s $@ || node tools/modes.mjs
+build/stages.inc: tools/coastline.mjs tools/tiles.mjs tools/palettes.mjs native/art.inc | build
+	node tools/coastline.mjs
+build/stage-light.inc: build/stages.inc
+	@test -s $@ || node tools/coastline.mjs
+
+build/sound.o: build/audio.h src/sound.h src/score.h
+build/score.o: src/score.h build/score.inc
+build/score.inc: tools/score.mjs tools/song.mjs build/drums.bin | build
+	node tools/score.mjs
 build/match.o: src/round.h
 build/main.o build/match.o build/options.o build/front.o build/link.o: src/game.h src/physics.h
 build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.h src/sound.h
@@ -62,9 +81,9 @@ build/%.o: src/%.c | build
 	$(LCC) $(GB_CFLAGS) -c -o $@ $<
 
 # Dual-mode DMG/CGB (-yc), MBC5 without battery (0x19), 128 banks.
-build/base.gb: $(OBJS)
+build/base.gb: $(OBJS) Makefile
 	$(LCC) -Wm-yc -Wm-yn"PIKAVOLLEY" -Wl-yt0x19 -Wl-yo128 -Wl-m -Wl-j -o $@ $(OBJS)
-build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin tools/layout.mjs tools/pack.mjs
+build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin build/drums.bin tools/layout.mjs tools/pack.mjs
 	node tools/pack.mjs
 
 # Desktop examples and reference tests.
@@ -93,10 +112,46 @@ reference: unit build/host build/host-fast build/flight.bin build/shots.bin buil
 	node tests/oracle.mjs "$(REF)"
 
 # Run the final ROM. The optional capture target records the same runs.
-build/sameboy: tests/sameboy.c $(OBSERVERS) build/art.h build/opening.h build/opening.inc | build
+build/sameboy: tests/sameboy.c src/game.h src/front.h $(OBSERVERS) build/art.h build/opening.h build/opening.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/sameboy.c $(EMU_LIB)
-build/cable: tests/cable.c $(OBSERVERS) src/link.h | build
+build/cable: tests/cable.c $(OBSERVERS) src/link.h src/game.h src/modes.h | build
 	$(CC) $(EMU_CFLAGS) -o $@ tests/cable.c $(EMU_LIB)
+build/modes-test: tests/modes.c $(OBSERVERS) src/modes.h src/game.h | build
+	$(CC) $(EMU_CFLAGS) -o $@ tests/modes.c $(EMU_LIB)
+build/difficulty: tests/difficulty.c $(ENGINE) src/round.h src/timing.h | build
+	$(CC) $(HOST_CFLAGS) -o $@ tests/difficulty.c src/physics.c
+
+.PHONY: difficulty modes-check
+difficulty: build/difficulty
+	build/difficulty
+modes-check: all difficulty build/modes-test build/cable
+	@set -e; for model in dmg cgb; do \
+		build/modes-test build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" \
+			$$model build/modes-$$model; \
+	done
+	build/cable build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/dmg_boot.bin" \
+		"$(SAMEBOY)/build/bin/BootROMs/cgb_boot.bin" dmg cgb 18000 build/legs --legs
+	cmp build/legs1.trace build/legs2.trace
+
+build/title-test: tests/title.c $(OBSERVERS) src/game.h src/front.h build/opening.h | build
+	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/title.c $(EMU_LIB)
+.PHONY: title-check endurance
+# Keep the longer return-path and GB soundtrack runs out of the quick checks.
+endurance: all build/title-test build/cable
+	@set -e; boots="$(SAMEBOY)/build/bin/BootROMs"; for model in dmg cgb; do \
+		build/title-test build/PikaVolley.gb build/base.noi "$$boots/$${model}_boot.bin" $$model --long; \
+		if [ "$$model" = dmg ]; then peer=cgb; else peer=dmg; fi; \
+		prefix="build/endurance-$$model"; \
+		build/cable build/PikaVolley.gb build/base.noi "$$boots/$${model}_boot.bin" \
+			"$$boots/$${peer}_boot.bin" $$model $$peer 18000 "$$prefix" --gb-legs; \
+		cmp "$${prefix}1.trace" "$${prefix}2.trace"; \
+	done
+
+title-check: all build/title-test
+	@set -e; for model in dmg cgb; do \
+		build/title-test build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" $$model; \
+	done
+check: title-check
 check capture: $(CHECK_DEPS) unit
 	node tests/tools.mjs
 	node tests/coast.mjs "$(REF)"
@@ -107,6 +162,16 @@ stress: all build/sameboy build/shots-test build/shot-rom
 	build/shots-test
 	build/shot-rom
 	node tests/check.mjs "$(REF)" "$(SAMEBOY)" --stress
+
+.PHONY: stress-phase
+stress-phase: all build/sameboy
+	node tests/check.mjs "$(REF)" "$(SAMEBOY)" --phase
+
+stress-gb: all build/sameboy
+	node tests/check.mjs "$(REF)" "$(SAMEBOY)" --stress --gb
+
+arrangement-check: all build/sameboy
+	node tests/arrangement.mjs "$(SAMEBOY)"
 
 music-check: all build/sameboy
 	@set -e; for model in dmg cgb; do \

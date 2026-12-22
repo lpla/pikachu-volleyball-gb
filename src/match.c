@@ -4,11 +4,14 @@
  * tick.
  *
  *   wait_ticks -> rally -> slow -> break_ticks -> next serve
- *                       -> ended -> finish -> studio logo
+ *                       -> ended -> finish -> title or series result
  *
- * The winner of the point serves next. The server bit records both facts. In practice mode
- * goal is zero and the ball keeps bouncing without a score. */
+ * In Classic the winner serves next. Story alternates service. */
+/* The renderer and predictor restore bank 1 after every data lookup.
+ * Sharing it with the atlas leaves the fixed bank for the hot paths. */
+#pragma bank 1
 #include <gb/gb.h>
+#include "modes.h"
 #include "game.h"
 #include "round.h"
 #include "timing.h"
@@ -42,7 +45,12 @@ static uint8_t step_due(void) {
     return 1;
 }
 
-void start_match(uint8_t mask) {
+static void start_music(void) {
+    static const uint8_t tracks[MUSIC_COUNT] = {TRACK_PCM, TRACK_GB, TRACK_OFF};
+    music(tracks[audio]);
+}
+
+void start_match(uint8_t mask) BANKED {
     probe = SCREEN_LOADING;
     /* Use menu timing to vary solo games. The two consoles can spend different amounts of
      * time in the link menu. They need a shared seed even with two human players because
@@ -51,12 +59,31 @@ void start_match(uint8_t mask) {
     if (mask == HUMAN_PAIR) {
         match_seed = 0x7135;
     }
+    /* Both legs open with the same random draws. */
+    if (paired && mask != HUMAN_PAIR) {
+        static uint16_t first_seed;
+        if (!leg) {
+            first_seed = match_seed;
+        } else {
+            match_seed = first_seed;
+        }
+    }
+    human_right = mask == HUMAN_PAIR ? (play_mode == LINK_SECOND) ^ leg
+                  : mask == CPU_BOTH ? leg
+                                     : mask == CPU_LEFT;
     new_match(mask, match_seed);
     ended = score1 = score2 = server = finish = pending = slow = break_ticks = 0;
+    if (series == STORY) {
+        story_opponent(round_index + 1);
+        /* CPU opens each round. In the return leg the human opens.
+         * Move the already initialized serve without a second RNG draw. */
+        server = 1;
+        ball.x = COURT_WIDTH - 56;
+    }
     hud_dirty = HUD_CLEAN;
     wait_ticks = FIRST_SERVE_STEPS;
     reset_clock();
-    field_screen(goal);
+    field_screen();
     draw();
     if (mask == HUMAN_PAIR) {
         link_begin(play_mode == LINK_FIRST ? CLOCK_OWNER : CLOCK_PEER);
@@ -64,7 +91,12 @@ void start_match(uint8_t mask) {
         footer(WAIT_LINK);
     }
     screen = MATCH;
-    music(audio == ALL_AUDIO || audio == MUSIC_ONLY);
+    /* Wait for the offer before P2 plays even one packet of local music. */
+    if (mask == HUMAN_PAIR) {
+        music(TRACK_OFF);
+    } else {
+        start_music();
+    }
     DISPLAY_ON;
     probe = COURT_VISIBLE;
 }
@@ -139,6 +171,18 @@ static void award_point(void) {
     }
 }
 
+static void finish_match(void) {
+    if (series == STORY || paired) {
+        show_result(score1, score2);
+    } else if (cpu_mask == HUMAN_PAIR) {
+        leave_modes();
+    } else if (cpu_mask == CPU_BOTH) {
+        boot_screen();
+    } else {
+        return_to_title();
+    }
+}
+
 static void play(void) {
     if (wait_ticks) {
         prepare_serve();
@@ -147,6 +191,11 @@ static void play(void) {
     if (break_ticks) {
         light((break_ticks - 1) * 3);
         if (--break_ticks == 0) {
+            /* In Story alternate every point. Keep server as the
+             * scorer until the score animation has been displayed. */
+            if (series == STORY) {
+                server = !((score1 + score2) & 1);
+            }
             serve(server);
             probe = NEXT_SERVE;
             wait_ticks = NEXT_SERVE_STEPS;
@@ -183,7 +232,7 @@ static void play(void) {
     step();
     probe = STEP_END;
 
-    if (audio <= EFFECTS_ONLY) {
+    if (effects) {
         if (voice_sound) {
             sample(voice_sound);
         }
@@ -198,11 +247,16 @@ static void play(void) {
      * in slow motion should award another point. */
     if (ended) {
         ++finish;
-        if (finish >= END_STEPS || (finish >= END_SKIP_STEPS && ((pad | pad2) & J_B))) {
-            boot_screen();
+        /* Story and two-leg games have their own result screens. Move
+         * on as soon as the original allows skipping the celebration. */
+        if (finish >= END_STEPS ||
+            (finish >= END_SKIP_STEPS && (series == STORY || paired || ((pad | pad2) & J_B)))) {
+            finish_match();
         }
         return;
     }
+    /* The continuous-rally test sets goal to zero before the first
+     * tick. All games started from the menu have a positive target. */
     if (goal && on_floor && !slow && !break_ticks) {
         award_point();
     }
@@ -217,7 +271,9 @@ static void free_frame(void) {
     if (hud_dirty == UPDATE_SCORE) {
         points(server, server ? score2 : score1);
         if (ended) {
-            footer(server ? RIGHT_WINS : LEFT_WINS);
+            if (!paired) {
+                footer(server ? RIGHT_WINS : LEFT_WINS);
+            }
         }
         hud_dirty = ended ? SHOW_END : HUD_CLEAN;
         return;
@@ -246,14 +302,14 @@ static void free_frame(void) {
 
 static void toggle_pause(void) {
     paused = !paused;
-    audio_hold = paused;
+    hold_audio(paused);
     pending = 0;
     footer(paused ? PAUSE_LABEL : CLEAR_FOOTER);
 }
 
 static void link_frame(void) {
     if (edge & J_SELECT) {
-        boot_screen();
+        leave_modes();
         return;
     }
     /* Keep exchanging inputs while paused. Otherwise P2 has no clock with which to request
@@ -267,22 +323,23 @@ static void link_frame(void) {
         return;
     case LINK_READY:
         reset_clock();
-        if (goal) {
-            points(0, 0);
-            points(1, 0);
-        } else {
-            no_points();
-        }
         footer(CLEAR_FOOTER);
+        if (paired) {
+            mark_score();
+        }
+        start_music();
         return;
     case LINK_LOST:
+        if (paired) {
+            clear_marker();
+        }
         footer(LOST_LINK);
-        audio_hold = 1;
+        hold_audio(1);
         return;
     case INPUT_PAIR:
         if ((pad | pad2) & J_START) {
             if (ended) {
-                boot_screen();
+                finish_match();
             } else {
                 toggle_pause();
             }
@@ -293,18 +350,25 @@ static void link_frame(void) {
     }
 }
 
+/* A near call from fixed ROM. The main loop keeps bank 1 selected. */
 void game_frame(void) {
     if (link_role) {
         link_frame();
         return;
     }
     if ((edge & J_SELECT) && (paused || ended || cpu_mask == CPU_BOTH)) {
-        boot_screen();
+        if (series == STORY || paired) {
+            leave_modes();
+        } else {
+            return_to_title();
+        }
         return;
     }
     if (edge & J_START) {
-        if (ended || cpu_mask == CPU_BOTH) {
-            boot_screen();
+        if (ended) {
+            finish_match();
+        } else if (cpu_mask == CPU_BOTH) {
+            leave_modes();
         } else {
             toggle_pause();
         }
@@ -314,7 +378,7 @@ void game_frame(void) {
         return;
     }
     if (cpu_mask == CPU_BOTH && (edge & (J_B | J_A))) {
-        boot_screen();
+        leave_modes();
         return;
     }
     if (!wait_ticks && !break_ticks) {

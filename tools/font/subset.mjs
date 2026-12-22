@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { languages } from '../languages.mjs';
+import { words } from '../mode-text.mjs';
 
 function subset(size, locale, text) {
   const wanted = new Set([...text]);
@@ -42,12 +43,18 @@ for (const language of languages) {
   const { code, title, subtitle, fight, start, ready, end, ...menu } = language;
   const locale = code === 'zh' ? 'zh_tw' : code;
   const characters =
-    JSON.stringify(code === 'zh' ? menu : language).match(/[\u3000-\ud7af\uff5e]/gu) ?? [];
-  Object.assign(tiles, subset(8, locale, characters));
+    JSON.stringify(code === 'zh' ? { ...menu, fight } : language).match(
+      /[\u3000-\ud7af\uff5e]/gu,
+    ) ?? [];
+  const modes = Object.values(words)
+    .map((text) => text[languages.indexOf(language)])
+    .join('');
+  const extra = modes.match(/[\u3000-\ud7af\uff5e]/gu) ?? [];
+  Object.assign(tiles, subset(8, locale, [...characters, ...extra]));
   if (code === 'zh') {
     // Traditional Chinese has separate display lettering for the logo
     // and banners. These characters never need to fit in a single tile.
-    save('display.json', subset(12, locale, [title, subtitle, fight, start, ready, end].join('')));
+    save('display.json', subset(12, locale, [title, subtitle, start, ready, end].join('')));
   }
 }
 save('glyphs.json', tiles);

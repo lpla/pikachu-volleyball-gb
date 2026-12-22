@@ -84,49 +84,86 @@ export function wordmark(width, height, lang) {
   );
 }
 
-export function badge(reduce, w, h, lang) {
-  const original = reduce(
-    'messages/' + (lang.code === 'ko' ? 'ko' : 'ja') + '/fight',
-    w,
-    h,
-    'emblem',
-  );
-  if (lang.code === 'ja' || (lang.code === 'ko' && w < 34)) return original;
-  const art = original.map((row) => row.map((c) => (c === 0 ? 1 : c)));
-  // Clear the old lettering inside the star while keeping its irregular outline.
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      if (Math.hypot((x - w / 2) / w, (y - h / 2) / h) < 0.35) art[y][x] = 1;
+// Short words need one pixel between letters even at the 37 px pulse
+// minimum. The small face uses three columns per capital (five for M).
+// Each digit encodes a row, most significant pixel first.
+const small = {
+  F: '74744',
+  I: '72227',
+  G: '74557',
+  H: '55755',
+  T: '72222',
+  V: '55552',
+  A: '25755',
+  O: '75557',
+  S: '74317',
+  '!': '11101',
+  '¡': '10111',
+};
+function compactText(text) {
+  const shape = board(0, 5);
+  for (const ch of text) {
+    const width = ch === 'M' ? 5 : '¡!'.includes(ch) ? 1 : 3;
+    for (let i = 0; i < 5; i++) {
+      const row = shape[i];
+      if (row.length) row.push(0);
+      const bits = ch === 'M' ? [17, 27, 21, 17, 17][i] : Number(small[ch][i]);
+      for (let j = width - 1; j >= 0; j--) row.push((bits >> j) & 1);
     }
-  if (lang.code === 'ko') {
-    const x0 = (w - 20) >> 1,
-      y = (h - 8) >> 1;
-    for (const [i, c] of [...lang.fight].entries()) {
-      const glyph = lineOfText(c, 0, 4);
-      const x = x0 + i * 8;
-      copy(
-        art,
-        glyph.map((r) => r.map((v) => (v === 0 ? 3 : 4))),
-        x + 1,
-        y + 1,
-        4,
-      );
-      copy(art, glyph, x, y, 4);
-    }
-    return art;
   }
-  if (w > 12) {
-    const text = board(w, h, 4);
-    const height = lang.code === 'zh' ? Math.min(h - 4, 16) : lang.code === 'es' ? 8 : 7;
-    const width = Math.min(lang.code === 'en' ? 36 : 42, w - 4);
-    line(text, lang.fight, (w - width) >> 1, (h - height) >> 1, width, height, 0);
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        if (text[y][x] === 0) {
-          put(art, x + 1, y + 1, 3);
-          put(art, x, y, 0);
-        }
-      }
+  return shape;
+}
+
+// The original lettering has tiny holes where the atlas uses black.
+// Keep only transparency connected to the outside of the star. Otherwise
+// those holes would cut through the translated letters as the star grows.
+function blankBadge(art) {
+  const size = art.length;
+  const image = board(size, size, 1);
+  const stack = [];
+  function visit(x, y) {
+    if (art[y]?.[x] !== 4 || image[y][x] === 4) return;
+    image[y][x] = 4;
+    stack.push([x, y]);
+  }
+  for (let i = 0; i < size; i++) {
+    visit(i, 0);
+    visit(i, size - 1);
+    visit(0, i);
+    visit(size - 1, i);
+  }
+  while (stack.length) {
+    const [x, y] = stack.pop();
+    visit(x - 1, y);
+    visit(x + 1, y);
+    visit(x, y - 1);
+    visit(x, y + 1);
+  }
+  return image;
+}
+
+export function badge(reduce, w, h, lang) {
+  // The atlas supplies the exact same star, motion and anchor for all
+  // five versions. Pick a pixel grid for the lettering, then scale it
+  // with the star. Never let a translated glyph change the silhouette.
+  const original = reduce('messages/ja/fight', w, h, 'emblem');
+  if (lang.code === 'ja') return original;
+  const art = blankBadge(original);
+  const latin = lang.code === 'en' || lang.code === 'es';
+  const shape = latin ? compactText(lang.fight) : lineOfText(lang.fight, 1, 0);
+  const width = Math.max(1, Math.round(w * (lang.code === 'es' ? 0.67 : 0.6)));
+  const height = Math.max(1, Math.round(h * (latin ? 0.16 : 0.22)));
+  // The Japanese glyphs rise one pixel every two columns. The atlas
+  // already contains that tilt. Shear the translated letters only, in
+  // local coordinates, so even the narrow stems survive the 37 px pulse.
+  const left = (w - width) >> 1;
+  for (let x = left; x < left + width; ++x) {
+    const top = Math.round((h - height) / 2 - (x + 0.5 - w / 2) / 2);
+    const u = Math.floor(((x - left + 0.5) * shape[0].length) / width);
+    for (let j = 0; j < height; ++j) {
+      const v = Math.floor(((j + 0.5) * shape.length) / height);
+      if (shape[v][u] && art[top + j][x] !== 4) art[top + j][x] = 0;
+    }
   }
   return art;
 }

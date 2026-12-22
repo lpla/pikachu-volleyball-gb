@@ -3,6 +3,8 @@
 #include <gb/cgb.h>
 #include "video.h"
 #include "fades.inc"
+#include "modes.h"
+#include "stage-light.inc"
 
 /* 17 fade levels from black (0) to full color (16). Each CGB level spans eight background
  * and five object palettes. On DMG each pair of bits maps one color to a shade. Object
@@ -10,7 +12,8 @@
  * mapping. */
 void light(uint8_t level) BANKED {
     if (_cpu == CGB_TYPE) {
-        const uint16_t *p = court_light[level];
+        const uint16_t *p =
+            beach_id ? evening[beach_id - 1] + (uint16_t)level * 52 : court_light[level];
         fade_colors(BG_INDEX, 32, p);
         fade_colors(OBJ_INDEX, 20, p + 32);
     } else {

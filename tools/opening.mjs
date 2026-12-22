@@ -25,9 +25,6 @@ export function opening(reduce, { data }, lang) {
   const source = 'messages/' + (localized ? lang.code : 'ja') + '/';
   const assets = {};
   const tileset = bank();
-  const ink = (img, x, y, text, c, step = 6) => {
-    for (let i = 0; i < text.length; i++) label(img, x + i * step, y, text[i], c);
-  };
   const green = reduce('sitting_pikachu', 40, 40, 'sit-bg');
   const order = board(20, 18),
     colors = board(20, 18);
@@ -57,13 +54,23 @@ export function opening(reduce, { data }, lang) {
     let best = Infinity,
       choice = 0,
       grid;
-    for (let p = 0; p < mp.length; p += 4) {
+    // The four outer edges share one ink on both models.
+    const rim = sx <= 0 || sx + 8 >= 40 || !sy || sy + 8 >= 48;
+    for (let p = 0; p < (rim ? 4 : mp.length); p += 4) {
       const im = board(8, 8, 3);
       let loss = 0;
       for (let y = 0; y < 8; y++)
         for (let x = 0; x < 8; x++) {
           const v = original[sy + y][sx + x];
           if (!v) continue;
+          // Keep the studio stamp rectangular. A dark halftone along its
+          // rim used to quantize to the same black as the surrounding LCD.
+          const xPos = sx + x,
+            yPos = sy + y;
+          if (!xPos || xPos === 39 || !yPos || yPos === 47) {
+            im[y][x] = 2;
+            continue;
+          }
           let least = Infinity;
           for (let k = 0; k < 4; k++) {
             const val = mp[p + k];
@@ -94,20 +101,21 @@ export function opening(reduce, { data }, lang) {
         colors[y + j][x + i] = p;
       }
   };
+  // The intro has room above the credit. Move the same strip down for
+  // the fourth menu choice, keeping one row of visible background.
   const credit = board(160, 8, 3);
-  ink(credit, 5, 0, '1997 SACHI SOFT/SAWAYAKAN', 0, 6);
+  label(credit, 5, 0, '1997 SACHI SOFT/SAWAYAKAN', 0, 6);
   copyBlock(0, 15, credit, 3);
   data('opening_map', order);
   data('opening_attr', colors);
-  // The lettering stays fixed while the mosaic scrolls.
+
+  for (let x = 0; x < 20; x++) {
+    order[15][x] = x % 5;
+    colors[15][x] = 0;
+  }
   copyBlock(8, 2, subtitle(reduce, lang), 4);
-  const info = board(160, 8, 3);
-  // The language shortcut is readable even when the current language isn't.
-  const language = '< ' + lang.name + ' >';
-  label(info, Math.floor((70 - textWidth(language)) / 2), 0, language, 0, 6);
-  label(info, 71, 0, 'SELECT', 1, 6);
-  label(info, 111, 0, lang.options, 0, 6);
-  copyBlock(0, 17, info, 5);
+  copyBlock(0, 17, credit, 3);
+  const choices = [...lang.players, lang.story, lang.options];
   const menuBtn = (which, big) => {
     const wide = big ? 80 : 64;
     const line = board(wide, 16, 3);
@@ -121,13 +129,13 @@ export function opening(reduce, { data }, lang) {
         line[15][x] = 2;
       }
       // Leave at least one pixel between the arrows and a full row of kana or Hangul.
-      const inset = localized ? 2 : 6;
+      const inset = 2;
       for (let j = 0; j < 7; j++) {
         rect(line, inset, 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
         rect(line, wide - inset - 1 - Math.min(j, 6 - j), 5 + j, 1 + Math.min(j, 6 - j), 1, 0);
       }
     }
-    if (localized && !big) {
+    if (which < 2 && localized && !big) {
       const japanese = lang.code === 'ja';
       const w = japanese ? 60 : 50,
         h = japanese ? 14 : 11;
@@ -149,7 +157,7 @@ export function opening(reduce, { data }, lang) {
       );
       copy(line, title, x, y, 4);
     } else {
-      const text = lang.players[which];
+      const text = choices[which];
       const tx = (wide - textWidth(text)) >> 1;
       const type = lineOfText(text, 0, 4);
       const shadow = type.map((row) => row.map((c) => (c === 0 ? (big ? 3 : 2) : 4)));
@@ -158,32 +166,32 @@ export function opening(reduce, { data }, lang) {
     }
     return line;
   };
-  const m1 = menuBtn(0, true),
-    m2 = menuBtn(1, true),
-    s1 = menuBtn(0, false),
-    s2 = menuBtn(1, false);
-  copyBlock(5, 9, m1, 6);
-  copyBlock(6, 11, s2, 7);
+  // The 128 shared patterns occupy $8800..$8fff. Reserve the last
+  // 64 for the four 8 x 2 labels and four more for the shared arrows.
+  const fixed = 128 - 4 - 16 * choices.length;
+  if (tileset.tiles.length > fixed)
+    throw Error(lang.code + ' title text tiles ' + tileset.tiles.length);
+  const common = tileset.tiles;
+  while (common.length < fixed) common.push(Array(16).fill(0));
+  const edges = menuBtn(0, true);
+  for (const y of [0, 8]) {
+    common.push(tile(edges, 0, y), tile(edges, 72, y));
+  }
+  assets.selected = [];
+  for (let i = 0; i < choices.length; ++i) {
+    const normal = menuBtn(i, false),
+      selected = menuBtn(i, true);
+    for (let y = 0; y < 2; ++y)
+      for (let x = 0; x < 8; ++x) {
+        order[8 + i * 2 + y][6 + x] = 128 + common.length;
+        colors[8 + i * 2 + y][6 + x] = 7;
+        common.push(tile(normal, 8 * x, 8 * y));
+        assets.selected.push(tile(selected, 8 + 8 * x, 8 * y));
+      }
+  }
+  assets.common = common;
   assets.menu = order;
   data('front_attr', colors);
-  const b0 = index(s1, tileset),
-    b1 = index(m2, tileset);
-  const bg = (x, y) => (x % 5) + (y % 5) * 5;
-  assets.pair = [
-    bg(5, 9),
-    ...b0.slice(0, 8).map((x) => x + 128),
-    bg(14, 9),
-    bg(5, 10),
-    ...b0.slice(8).map((x) => x + 128),
-    bg(14, 10),
-    ...b1.map((x) => x + 128),
-  ];
-  data('second_attr', [
-    ...[0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0],
-    ...Array(20).fill(6),
-  ]);
-  if (tileset.tiles.length > 128) throw Error('title tiles ' + tileset.tiles.length);
-  assets.common = tileset.tiles;
   const palettes = pal(
     'fafd71 a9ae1c 289432 123c1a  fff738 f12615 289432 123c1a  ffed16 a9ae1c 289432 123c1a  fbf8e6 8dd6a3 2c6340 0b201f  20eeed 79ffb1 023131 113c25  fffee4 ffc755 3a6545 0d2f27 fff7bd e92d19 9a150f 361622  fff7c3 3ac851 922926 102f22',
   );

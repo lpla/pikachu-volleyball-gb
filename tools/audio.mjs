@@ -21,13 +21,16 @@ const pcm = regionBuffer('audio');
 const music = encodeWave(wave('bgm.mp3'), 'music');
 const musicSpace = 21 * BANK_BYTES;
 if (music.length > musicSpace) throw Error('Music exceeds the allocated banks');
-pcm.set(music);
+// Put the unused bytes before the song. The final packet now ends at
+// $7fff, so the timer only checks for a loop when it changes banks.
+const start = musicSpace - music.length;
+pcm.set(music, start);
 
-// Entry zero means silence. Each effect has a length in packets, a local address in the
-// ROM window and an MBC5 bank number.
-const pointers = [0x4000],
+// Entry zero means silence. Each live effect has a local address in the
+// ROM window, an MBC5 bank and the first page after the last packet.
+const pointers = [0],
   banks = [REGIONS.audio.first],
-  lengths = [0];
+  ends = [0];
 // Each effect bank has matching 8 KiB halves. Selecting address bit 13
 // gives the same packet at full resolution when the effect plays alone.
 const halfBank = BANK_BYTES / 2;
@@ -36,13 +39,18 @@ for (let id = 140; id <= 146; id++) {
   const samples = wave('WAVE' + id + '_1.wav');
   const bytes = encodeWave(samples, 'mixed');
   if (bytes.length > halfBank) throw Error('Effect exceeds half a bank ' + id);
-  if ((offset % BANK_BYTES) + bytes.length > halfBank)
+  // Align the *end*, not the start. In the timer only the packet
+  // crossing a 256-byte boundary can be the last one. At most 240
+  // bytes of padding precede any effect and both copies stay aligned.
+  const space = Math.ceil(bytes.length / 256) * 256;
+  if ((offset % BANK_BYTES) + space > halfBank)
     offset = Math.ceil(offset / BANK_BYTES) * BANK_BYTES;
+  offset += space - bytes.length;
   if (offset + halfBank + bytes.length > pcm.length) throw Error('Effect banks exhausted');
   pcm.set(encodeWave(samples, 'solo'), offset + halfBank);
   pointers.push(0x4000 + (offset % BANK_BYTES));
   banks.push(REGIONS.audio.first + Math.floor(offset / BANK_BYTES));
-  lengths.push(bytes.length / PACKET_BYTES);
+  ends.push((0x4000 + (offset % BANK_BYTES) + bytes.length) / 256);
   pcm.set(bytes, offset);
   offset += bytes.length;
 }
@@ -51,10 +59,12 @@ write('build/audio.bin', pcm);
 write(
   'build/audio.h',
   [
-    '#define MUSIC_PACKETS_ASM ' + music.length / PACKET_BYTES,
+    '#define MUSIC_FIRST_BANK ' + (REGIONS.audio.first + Math.floor(start / BANK_BYTES)),
+    '#define MUSIC_END_BANK ' + (REGIONS.audio.first + musicSpace / BANK_BYTES),
+    '#define MUSIC_START ' + (0x4000 + (start % BANK_BYTES)),
     'static const uint16_t fx_ptr[]={' + pointers + '};',
     'static const uint8_t fx_bank[]={' + banks + '};',
-    'static const uint16_t fx_length[]={' + lengths + '};',
+    'static const uint8_t fx_end_page[]={' + ends + '};',
     '',
   ].join('\n'),
 );
@@ -64,5 +74,8 @@ console.log(
     ' Hz, music packets ' +
     music.length / PACKET_BYTES +
     ', sfx ' +
-    lengths.slice(1).join('/'),
+    ends
+      .slice(1)
+      .map((page, i) => (page * 256 - pointers[i + 1]) / PACKET_BYTES)
+      .join('/'),
 );

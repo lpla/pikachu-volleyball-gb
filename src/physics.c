@@ -47,9 +47,39 @@ static inline int8_t horizontal_speed(int8_t v) {
     return v < 0 ? -v : v;
 }
 
+/* Story uses one skill value, in sixteenths, for early jumps on
+ * serve and for recognizing the landing point on each new return.
+ * Zero means the original CPU, including its original random stream. */
+enum { SELF_PASS_LIMIT = 4, FIRST_ROUND_CHANCE = 1 };
+static uint8_t anticipation, follow_ticks, opening_shot, self_passes;
+static int8_t jump_limit[2];
+static int16_t recovery_x;
+
+/* Roll boldness once per serve as in the original. Cache both thresholds
+ * here so the CPU only compares velocities during the rally. Later Story
+ * opponents also try to block shots moving three units per tick faster. */
+static void set_jump_limits(void) {
+    uint8_t base = anticipation > FIRST_ROUND_CHANCE ? 6 : 3;
+    jump_limit[0] = left.bold + base;
+    jump_limit[1] = right.bold + base;
+}
+
+void story_opponent(uint8_t round) {
+    static const uint8_t chances[STORY_LENGTH + 1] = {0, FIRST_ROUND_CHANCE, 9, 12, 14, 16};
+    anticipation = round <= STORY_LENGTH ? chances[round] : 0;
+    /* Story has exactly one CPU. Mirror its waiting position on the
+     * return leg. From round two, wait four walking steps nearer the net. */
+    int16_t depth = NET_X / 2 + (anticipation > FIRST_ROUND_CHANCE ? 24 : 0);
+    recovery_x = cpu_mask == CPU_LEFT ? depth : COURT_WIDTH - depth;
+    set_jump_limits(); /* new_match has already served the first ball. */
+}
+
 /* Player and Ball initializeForNewRound. Rotation, trail history and the CPU's waiting
  * preference survive a serve. Clearing the entire struct would lose them. */
 void serve(uint8_t to_right) {
+    follow_ticks = 0;
+    opening_shot = 1;
+    self_passes = 0;
     left.x = 36;
     right.x = COURT_WIDTH - 36;
     left.y = right.y = PLAYER_FLOOR;
@@ -62,6 +92,7 @@ void serve(uint8_t to_right) {
      * during the first palette fade. The fast remainders are for step(). */
     left.bold = (uint8_t)(random15() % 5u);
     right.bold = (uint8_t)(random15() % 5u);
+    set_jump_limits();
     ball.x = to_right ? COURT_WIDTH - 56 : 56;
     ball.y = 0;
     ball.vy = 1;
@@ -70,6 +101,7 @@ void serve(uint8_t to_right) {
 }
 
 void new_match(uint8_t mask, uint16_t seed) {
+    anticipation = 0;
     cpu_mask = mask;
     rng = seed ? seed : 1;
     left.dive = right.dive = 0;

@@ -5,7 +5,7 @@
 #include <gb/gb.h>
 #include "sky.h"
 
-volatile uint8_t wind_locked;
+volatile uint8_t visible_banner;
 uint8_t beach_pending;
 static volatile uint8_t near_clouds, far_clouds;
 static uint8_t wind;
@@ -17,7 +17,7 @@ void sky_isr(void) __critical __interrupt {
         LYC_REG = 32;
         break;
     case 32: /* Either clouds or a stationary banner. */
-        SCX_REG = wind_locked ? 0 : far_clouds;
+        SCX_REG = visible_banner ? 0 : far_clouds;
         LYC_REG = 56;
         break;
     case 56:

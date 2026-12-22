@@ -1,8 +1,8 @@
 # Pikachu Volleyball GB
 
 An unofficial port of [Pikachu Volleyball](https://gorisanson.github.io/pikachu-volleyball/en/)
-for Game Boy and Game Boy Color. Play against the computer, practice without
-keeping score, or connect two systems for a match.
+for Game Boy and Game Boy Color. Play a single match, take on five opponents
+in Story or connect two systems for a match.
 
 **[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
 
@@ -12,12 +12,11 @@ MBC5 and needs no save RAM or battery.
 
 ## Choose a language
 
-Press **←** or **→** on the title screen, or change **Language** in Options.
-The order is English → 日本語 → 한국어 → 中文 (Traditional Chinese) → Español.
-From English, press **→** once for Japanese or **←** once for Spanish.
-
-To see the entire Japanese opening, press **→** while the studio logo is
-on screen. The game remembers your choice until you reset or power off.
+On the title screen, choose **Options** below **Story**. From **1P CPU**,
+press **↑** and **A**, then **↑** again to reach **Language**.
+Press **→** once for Japanese or **←** once for Spanish. The order is
+English → 日本語 → 한국어 → 中文 (Traditional Chinese) → Español.
+Press **B** to return to the title. Your choice lasts until reset or power off.
 
 ## Play
 
@@ -33,22 +32,71 @@ screen idle to watch a demo.
 | ↑ / neutral / ↓ on contact | Aim high, straight ahead or down. Release A to aim straight or down. |
 | ← or → on contact | Double the horizontal speed of a smash |
 | ← or → and B on the ground | Dive |
-| Start | Pause or resume. Return to the title after a match. |
+| Start | Pause or resume. Skip the celebration after a match. |
 | Select | Leave a paused game, demo or link session |
 
-Press **Select** during the intro or at the title to open **Options**.
-Use ↑ / ↓ to choose a row and ← / → to change its value. Press **B** to
-return to the title, or **A** or **Start** to play.
-You can switch sides, set the speed to 20, 25 or 30 ticks per second, play
-to 5, 10 or 15 points, or choose `FREE` for practice. Sound options are
-`ALL`, `SFX`, `BGM` and `OFF`.
+### Options
+
+Use **↑ / ↓** on the title screen to highlight a game or **Options**.
+Press **A** or **Start** to open the highlighted entry. In Options, use
+**↑ / ↓** to pick a row and **← / →** or **A** to change the value.
+Changes apply immediately. **Start** has no effect here. Press **B** to
+return to the title and choose a game.
+
+| Option | Choices |
+| --- | --- |
+| Format | One match or two legs with a change of sides |
+| Speed | 20, 25 (default) or 30 game ticks per second |
+| Music | PCM (default), GB or off |
+| Effects | Voices and impacts on (default) or off |
+| Language | English, Japanese, Korean, Traditional Chinese or Spanish |
+
+Classic and Link play to **15 points**. Story plays to **3 points**
+per game. All three use the same settings. In Link, P1 supplies the
+first four and each player keeps their own language.
+
+### Choose the soundtrack
+
+**PCM** plays a sampled version of the original recording. For the
+[Game Boy arrangement](tools/song.mjs), select **Music** and press
+**→** once to choose **GB**. The two pulse channels play the tune and
+the bass. The wave channel plays [drum samples](tools/drums.py) taken
+from the recording. The noise channel adds the cymbal attacks.
+
+**Effects** controls the sampled voices and impacts independently.
+Turn off Music to hear just the effects, or turn off both for silence.
+
+### Story
+
+Choose **STORY** on the title screen. Win five rounds from dawn to the
+moonlit final. The cup above the net shows your progress. Each game is
+first to three points at your chosen speed.
+
+The computer serves first. Service changes after every point. From round
+two, opponents wait closer to the net and try to block faster shots.
+After a win, press **A** to advance. After a loss, **A** starts a new
+run at round one. **B** leaves Story. After winning the cup, press **A**
+to see the credits, then **A** again to return to the title.
+
+### Play both sides
+
+In **Options**, change **Format** from **ONE MATCH** to **TWO LEGS**.
+Play once on each side and add the two scores. Look for **YOU** beside
+your score. The opening serve changes hands when you swap sides. In
+Story, you serve first in the second game.
+
+The higher total wins. Classic and Link allow a draw. In Story, you need
+a higher total to advance. A tied total ends the run just like a loss.
 
 ### Two players
 
 Connect two systems running the same ROM. Each player can use a different
 language. Choose the second option (`2P LINK`) on both title screens, then
-set one system to `LINK P1` and the other to `LINK P2`. Choose the speed and
-winning score on P1 and press **Start** on both. Either player can pause or resume.
+choose **P1** on one and **P2** on the other. P1 sets the format, speed,
+music and effects in **Options** before entering Link. Press **A** or
+**Start** on both systems to connect. Either player can
+pause or resume. For two legs, confirm the side change on both systems.
+Keep the same link roles. P2's own settings return when you leave.
 If `LINK LOST` appears, press **Select** on both systems and reconnect.
 
 ## Build
@@ -70,6 +118,8 @@ terminal or `make unit` to try the [rules](tests/rules.c). See the
 [engine guide](docs/engine.md) for a tour of the code, asset conversion and tests.
 
 ## Credits
+
+Game Boy and Game Boy Color port by **Leopoldo Pla ([@lpla](https://github.com/lpla))**.
 
 The 1997 Windows game was created by SACHI SOFT / SAWAYAKAN Programmers
 and Satoshi Takenouchi. This port adapts the physics, computer opponents,

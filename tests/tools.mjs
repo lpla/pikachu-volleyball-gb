@@ -5,6 +5,7 @@ import { bank, board, pattern, tile, pal, fade } from '../tools/tiles.mjs';
 import { encodeWave } from '../tools/pcm.mjs';
 import { readFileSync } from 'node:fs';
 import { readPage, offsets } from '../tools/pages.mjs';
+import { effect } from './samples.mjs';
 import { languages } from '../tools/languages.mjs';
 import { BANK_BYTES, TITLE_PAGES, REGIONS, PACKET_BYTES } from '../tools/layout.mjs';
 
@@ -27,13 +28,91 @@ assert.deepEqual(fade(colors, 16), colors);
 const title = readFileSync('native/opening.bin');
 assert.equal(title.length, REGIONS.opening.count * BANK_BYTES);
 assert(title.includes(readFileSync('tools/font/OFL.txt')));
+function pixel(tiles, stride, x, y) {
+  const addr = ((y >> 3) * stride + (x >> 3)) * 16 + 2 * (y & 7);
+  const shift = 7 - (x & 7);
+  return ((tiles[addr] >> shift) & 1) | (((tiles[addr + 1] >> shift) & 1) << 1);
+}
+
+// Check all 172 pixels of the visible perimeter and both 4px margins.
+// All edge tiles use palette zero and color two on both models.
+function checkStamp(base) {
+  const art = title.subarray(base + offsets.stamp);
+  for (let y = 0; y < 48; y++)
+    for (let x = 0; x < 48; x++) {
+      if (x < 4 || x >= 44) assert.equal(pixel(art, 6, x, y), 3);
+      else if (x === 4 || x === 43 || !y || y === 47) {
+        assert.equal(pixel(art, 6, x, y), 2);
+        assert.equal(title[base + offsets.stampColors + 6 * (y >> 3) + (x >> 3)], 0);
+      }
+    }
+}
+
+// The star uses indices 0 and 1, the scrolling backdrop uses 2 and 3.
+// Compare row and column extents to Japanese even during the initial zoom.
+// Text and interior gaps are free to differ between languages.
+function outline(page) {
+  const layer = page.subarray(25 * 16);
+  const edges = new Uint8Array(4 * 56);
+  for (let y = 0; y < 56; y++)
+    for (let x = 0; x < 56; x++) {
+      if (pixel(layer, 7, x, y) > 1) continue;
+      if (!edges[y]) edges[y] = x + 1;
+      edges[56 + y] = x + 1;
+      if (!edges[112 + x]) edges[112 + x] = y + 1;
+      edges[168 + x] = y + 1;
+    }
+  return edges;
+}
+// The slogan is ink 0 on the red star. Fit the vertical centre of
+// the ink against x. Horizontal translations would pass the outline
+// test but have a slope close to zero. Screen y increases downwards.
+function sloganSlope(page) {
+  const layer = page.subarray(25 * 16);
+  let n = 0,
+    sx = 0,
+    sy = 0,
+    sxx = 0,
+    sxy = 0;
+  for (let x = 0; x < 56; ++x) {
+    for (let y = 0; y < 56; ++y) {
+      if (pixel(layer, 7, x, y) !== 0) continue;
+      n++;
+      sx += x;
+      sy += y;
+      sxx += x * x;
+      sxy += x * y;
+    }
+  }
+  return (n * sxy - sx * sy) / (n * sxx - sx * sx);
+}
+const jp = languages.findIndex((lang) => lang.code === 'ja');
+const expected = Array.from({ length: TITLE_PAGES }, (_, f) => outline(readPage(title, jp, f)));
 const logos = new Set();
 for (const [id, lang] of languages.entries()) {
   const base = id * BANK_BYTES;
+  checkStamp(base);
+  // Rebuild every size using only the blocks that the live renderer
+  // uploads, then compare the result with the full packed frame.
+  const banner = Buffer.alloc(256);
+  for (let frame = 0; frame < 11; ++frame) {
+    const start = base + offsets.banners + frame * 256;
+    const span = base + offsets.bannerSpans + frame * 2;
+    const offset = title[span],
+      bytes = 8 * title[span + 1];
+    assert(offset % 8 === 0 && bytes && offset + bytes <= banner.length);
+    title.copy(banner, offset, start + offset, start + offset + bytes);
+    assert.deepEqual(banner, title.subarray(start, start + 256), lang.code + ' banner ' + frame);
+  }
+  assert.equal(lang.rows.length, 5);
+  assert.equal(lang.roles.length, 2);
+  assert.equal(lang.effects.length, 2);
   const n = title[base + offsets.settingsCount];
   for (const [field, len, max] of [
     ['settingsMap', 360, n],
-    ['choices', 19 * 8, n],
+    ['choices', 13 * 10, n],
+    ['linkMap', 360, n],
+    ['messages', 3 * 20, 21],
     ['messages', 5 * 20, 25],
   ]) {
     const from = base + offsets[field];
@@ -45,6 +124,11 @@ for (const [id, lang] of languages.entries()) {
   for (let f = 0; f < TITLE_PAGES; f++) {
     const page = readPage(title, id, f);
     assert.equal(page.length, 126 * 16);
+    assert.deepEqual(outline(page), expected[f], lang.code + ' star at frame ' + f);
+    if (f >= 72 && f < 81) {
+      const slope = sloganSlope(page);
+      assert(slope < -0.3 && slope > -0.7, lang.code + ' slogan slope ' + slope);
+    }
     if (f === 72) logos.add(page.subarray(74 * 16).toString('base64'));
   }
 }
@@ -68,34 +152,20 @@ for (const mode of ['music', 'mixed', 'solo']) {
   assert.equal(pcm.at(-1), silence);
 }
 
-// The mixer selects the solo copy with SET 5,D, which changes bit
+// The mixer selects the solo copy by changing bit
 // 13 of the source address. Check the actual data and the pointer table.
-const header = readFileSync('native/audio.h', 'utf8');
-const table = (name) =>
-  header
-    .match(new RegExp(name + '\\[\\]=\\{([^}]+)'))[1]
-    .split(',')
-    .map(Number);
-const pointers = table('fx_ptr'),
-  lengths = table('fx_length'),
-  banks = table('fx_bank');
-const audio = readFileSync('native/audio.bin');
-assert.equal(audio.length, REGIONS.audio.count * BANK_BYTES);
 for (let id = 1; id <= 7; id++) {
-  const offset = pointers[id] - 0x4000;
-  const size = lengths[id] * PACKET_BYTES;
-  assert(offset >= 0 && offset % PACKET_BYTES === 0);
-  assert(size > 0 && offset + size <= BANK_BYTES / 2);
-  const pos = (banks[id] - REGIONS.audio.first) * BANK_BYTES + offset;
-  const solo = pos + BANK_BYTES / 2;
-  assert(pos >= 0 && solo + size <= audio.length);
-  assert(audio.subarray(pos, pos + size).every((b) => b >> 4 <= 8 && (b & 15) <= 8));
-  assert(audio.subarray(solo, solo + size).some((b) => b >> 4 > 8 || (b & 15) > 8));
+  const { mixed, solo } = effect(id);
+  assert(mixed.every((b) => b >> 4 <= 8 && (b & 15) <= 8));
+  assert(solo.some((b) => b >> 4 > 8 || (b & 15) > 8));
 }
 
 // Check that the packed assembly operation matches independent nibble arithmetic with one
 // or two effects.
 const half = (byte) => (byte & 0xee) >> 1;
+const kit = readFileSync('native/drums.bin');
+assert.equal(kit.length, 16384);
+assert.deepEqual(kit.subarray(8192), kit.subarray(0, 8192).map(half));
 for (let music = 0; music <= 255; music++) {
   for (let upper = 0; upper <= 8; upper++)
     for (let lower = 0; lower <= 8; lower++) {

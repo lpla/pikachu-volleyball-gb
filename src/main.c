@@ -1,19 +1,20 @@
 /* Three clocks drive the game.
  *   * frame_sync waits for the LCD so we can sample the controls once per refresh.
  *   * match.c and front.c advance game logic and menus at their own rates.
- *   * sound.c feeds one packet to the wave channel on each TIMA overflow.
+ *   * sound.c uses TIMA overflows for both PCM packets and score timing.
  *
  * Follow a smash from game_frame to play, step, CONTACT in player.inc, draw, and finally
  * objects.s. The markers in probe.h let an emulator follow the same path. */
 #include <gb/gb.h>
 #include "game.h"
+#include "modes.h"
 #include "probe.h"
 #include "front.h"
 #include "sound.h"
 
 /* See tests/sameboy.c. This byte is separate from the match state. */
 volatile uint8_t AT(PROBE_ADDRESS) probe;
-uint8_t play_mode, goal, hz, audio, screen, paused;
+uint8_t play_mode, goal, hz, audio, effects, screen, paused;
 uint8_t held, edge, pending, pad;
 uint16_t idle;
 
@@ -49,16 +50,20 @@ static void frame_sync(void) __naked {
 
 void main(void) {
     uint8_t previous = 0;
-    SWITCH_ROM(1); /* The renderer expects the atlas at $4000. */
+    SWITCH_ROM(1); /* Home bank of the renderer and game_frame. */
     BGP_REG = 0xe4;
     OBP0_REG = OBP1_REG = 0xe0;
     SPRITES_8x8;
     SHOW_BKG;
     HIDE_WIN;
-    goal = 15;
+    goal = MATCH_POINTS;
     hz = 25;
-    play_mode = HUMAN_LEFT;
-    audio = ALL_AUDIO;
+    play_mode = SOLO;
+    audio = PCM_AUDIO;
+    effects = 1;
+    series = CLASSIC;
+    paired = two_legs = leg = 0;
+    beach_id = NOON;
     init_audio();
     boot_screen();
 
@@ -71,18 +76,26 @@ void main(void) {
         held = joypad();
         edge = held & ~previous;
         previous = held;
-        if (screen == MENU) {
-            options_frame();
-        } else if (screen == MATCH) {
+        if (screen == MATCH) {
             game_frame();
+        } else if (screen == MENU || screen == PICK_ROLE) {
+            options_frame();
         } else {
-            front_frame();
+            if (screen == MODES) {
+                modes_frame();
+            } else {
+                front_frame();
+            }
             /* We are back in fixed ROM. Loading the court can now switch banks without
              * paging out the title code under our feet. */
-            if (transition == OPEN_OPTIONS) {
-                options_screen();
+            if (transition == OPEN_OPTIONS || transition == OPEN_LINK) {
+                options_screen(transition == OPEN_LINK);
             } else if (transition >= START_WITH_MASK) {
-                start_match(transition - START_WITH_MASK);
+                uint8_t mask = transition - START_WITH_MASK;
+                if (screen == FADE) {
+                    begin_series(mask);
+                }
+                start_match(mask);
             }
             transition = NO_REQUEST;
         }

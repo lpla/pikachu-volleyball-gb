@@ -22,6 +22,7 @@ enum {
     SCREEN_LOADING = 0x70, /* Exclude LCD-off screen changes from timings. */
     OPTIONS_VISIBLE = 0x71,
     COURT_VISIBLE = 0x72,
+    MODES_VISIBLE = 0x74,
     TITLE_FADING = 0x73
 };
 #endif

@@ -7,6 +7,7 @@
  * region, then flip a single bit to show the completed page. */
 #pragma bank 2
 #include <gb/gb.h>
+#include <string.h>
 #include <gb/cgb.h>
 #include "video.h"
 #include <gb/metasprites.h>
@@ -21,8 +22,10 @@
 #include "language.h"
 #include "opening.inc"
 uint8_t transition = NO_REQUEST;
-static uint8_t prepared, pending_page, step_index, next_mask, link_selected, brightness,
-    from_options;
+static uint8_t prepared, pending_page, step_index, next_mask;
+/* Returning from Options restores this row without changing play_mode. */
+static uint8_t choice;
+static uint8_t brightness, from_link;
 static uint16_t page;
 static uint32_t clock_phase;
 static const uint8_t dmg_fade[17] = {0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfa, 0xfa, 0xf9,
@@ -37,7 +40,7 @@ static void shade(uint8_t level, uint8_t logo) {
     if (_cpu == CGB_TYPE) {
         if (logo) {
             fade_colors(BG_INDEX, 24, logo_ramp + (uint16_t)level * 24u);
-        } else if (screen == FADE && from_options) {
+        } else if (screen == FADE && from_link) {
             fade_colors(BG_INDEX, 28, settings_ramp + (uint16_t)level * 28);
         } else {
             fade_colors(BG_INDEX, 32, front_ramp + ((uint16_t)level << 5));
@@ -51,6 +54,10 @@ static void reset_display(void) {
     LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
     sky(0);
     hide_sprites_range(0, 40);
+    /* Turning objects off hides them, but the CGB still fetches them. Stale
+     * court sprites shorten HBlank enough to lose bytes from the next title
+     * tile. DMA is off here. Clear hardware OAM while the LCD is stopped. */
+    memset((void *)_OAMRAM, 0, 40u * 4u);
     brightness = 255;
     BGP_REG = 0xe4;
     prepared = pending_page = 0;
@@ -59,8 +66,9 @@ static void reset_display(void) {
 void boot_screen(void) BANKED {
     probe = SCREEN_LOADING;
     link_stop();
-    music(0);
+    music(TRACK_OFF);
     paused = 0;
+    choice = PLAY_SOLO;
     screen = INTRO;
     step_index = 0;
     reset_display();
@@ -83,16 +91,17 @@ void boot_screen(void) BANKED {
     DISPLAY_ON;
     probe = STUDIO_VISIBLE;
 }
-/* Only the attributes are shared by all translations. The tile IDs come
- * from the language bank because each alphabet has different duplicates. */
-static void draw_choice(void) {
-    choice_tiles(link_selected);
+/* The four rows share the same red end caps. The selected label and
+ * the quiet label occupy the same 16 tiles in the shared VRAM page. */
+static void draw_choice(uint8_t row, uint8_t selected) {
+    static const uint8_t active[] = {6, 6, 6, 6, 6, 6, 6, 6, 6, 6};
+    choice_tiles(row, selected);
     if (_cpu == CGB_TYPE) {
-        for (uint8_t row = 0; row < 4; ++row) {
-            const uint8_t *colors =
-                link_selected ? second_attr + row * 10 : front_attr + (9 + row) * 20 + 5;
+        uint8_t y = 8 + row * 2;
+        for (uint8_t i = 0; i < 2; ++i) {
+            const uint8_t *colors = selected ? active : front_attr + (y + i) * 20 + 5;
             __critical {
-                set_bkg_attributes(5, 9 + row, 10, 1, colors);
+                set_bkg_attributes(5, y + i, 10, 1, colors);
             }
         }
     }
@@ -100,7 +109,6 @@ static void draw_choice(void) {
 
 static void enable_input(void) {
     idle = 0;
-    link_selected = (play_mode == LINK_FIRST || play_mode == LINK_SECOND);
     screen = FRONT;
     probe = TITLE_INTERACTIVE;
 }
@@ -119,9 +127,7 @@ static void show_title(uint8_t skip) {
     shade(skip ? 16 : 0, 0);
     if (skip) {
         enable_input();
-        if (link_selected) {
-            draw_choice();
-        }
+        draw_choice(choice, 1);
     } else {
         screen = OPENING;
         probe = TITLE_ANIMATING;
@@ -130,7 +136,9 @@ static void show_title(uint8_t skip) {
 }
 void return_to_title(void) BANKED {
     probe = SCREEN_LOADING;
-    music(0);
+    link_stop();
+    paused = 0;
+    music(TRACK_OFF);
     show_title(1);
 }
 
@@ -139,10 +147,10 @@ void fade_select(uint8_t mask) BANKED {
     step_index = 0;
     clock_phase = 0;
     pending_page = 0;
-    from_options = (screen == MENU);
+    from_link = (screen == PICK_ROLE);
     brightness = 16;
     screen = FADE;
-    if (audio <= EFFECTS_ONLY && mask != CPU_BOTH) {
+    if (effects && mask != CPU_BOTH) {
         sample(S_PIKACHU);
     }
     probe = TITLE_FADING;
@@ -162,20 +170,6 @@ static void present_page(void) {
 }
 void front_frame(void) BANKED {
     present_page();
-    if (screen != FADE && (edge & (J_LEFT | J_RIGHT))) {
-        change_language(edge & J_RIGHT);
-        /* Restart at the studio logo if the player wants the whole intro. */
-        if (screen == INTRO) {
-            boot_screen();
-        } else {
-            return_to_title();
-        }
-        return;
-    }
-    if (screen != FADE && (edge & J_SELECT)) {
-        transition = OPEN_OPTIONS;
-        return;
-    }
     if (screen == INTRO || screen == OPENING) {
         if (edge & (J_START | J_A | J_B)) {
             show_title(1);
@@ -183,29 +177,25 @@ void front_frame(void) BANKED {
         }
     }
     if (screen == FRONT) {
-        if (edge & J_B) {
-            transition = OPEN_OPTIONS;
+        if (edge & (J_UP | J_DOWN)) {
+            const uint8_t next = edge & J_DOWN ? (choice == SETTINGS ? PLAY_SOLO : choice + 1)
+                                               : (choice ? choice - 1 : SETTINGS);
+            idle = 0;
+            draw_choice(choice, 0);
+            choice = next;
+            draw_choice(choice, 1);
+            if (effects) {
+                sample(S_PI);
+            }
             return;
         }
-        if (edge & (J_UP | J_DOWN)) {
-            uint8_t next = !!(edge & J_DOWN);
-            idle = 0;
-            if (link_selected != next) {
-                link_selected = next;
-                play_mode = link_selected ? LINK_FIRST : HUMAN_LEFT;
-                draw_choice();
-                if (audio <= EFFECTS_ONLY) {
-                    sample(S_PI);
-                }
-                return;
-            }
-        }
         if (edge & (J_START | J_A)) {
-            if (link_selected) {
-                transition = OPEN_OPTIONS;
+            if (choice == SETTINGS || choice == PLAY_LINK) {
+                transition = choice == SETTINGS ? OPEN_OPTIONS : OPEN_LINK;
                 return;
             }
-            fade_select(play_mode == HUMAN_RIGHT ? CPU_LEFT : CPU_RIGHT);
+            play_mode = choice == PLAY_STORY ? STORY_PLAYER : SOLO;
+            fade_select(CPU_RIGHT);
             return;
         }
         if (++idle >= TITLE_IDLE_REFRESHES) {

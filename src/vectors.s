@@ -1,11 +1,17 @@
-; Direct vectors. $0048 handles LY=LYC and $0050 handles TIMA overflow. Both routines end
-; in RETI. GBDK owns the other vectors, including VBlank. Keep these two jumps in a single
-; absolute area so the linker cannot shift the second one. tools/pack.mjs verifies both
-; addresses in the final ROM.
+; Fixed-bank handlers end in RETI. Keep their jumps in one absolute
+; area so the linker cannot shift the vectors. GBDK still owns VBlank.
+; tools/pack.mjs checks all three jump destinations in the linked ROM.
 .module vectors
-.globl _sky_isr, _wave_isr
+.globl _sky_isr, _wave_isr, _serial_isr
 .area _GAME_IRQ (ABS)
 .org 0x0048
     jp _sky_isr
 .org 0x0050
     jp _wave_isr
+.org 0x0058
+    jp _serial_isr
+
+; The linker places this buffer after GBDK's OAM transfer routine.
+; Sending each packet to HRAM saves four T-cycles per byte with LDH.
+.area _HRAM
+_mix:: .ds 17

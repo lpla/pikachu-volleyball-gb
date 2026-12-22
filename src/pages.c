@@ -37,17 +37,29 @@ void load_labels(uint8_t show_menu) {
     SWITCH_ROM(previous);
 }
 
-/* Draw the same 10 by 4 region from a 20-column screen or a compact patch.
- * An audio interrupt between the STAT check and the VRAM write can lose
- * a tile if the LCD enters mode 3. Mask interrupts one row at a time. */
-void choice_tiles(uint8_t second) {
+/* Each row has sixteen reserved patterns, followed on screen by
+ * a common arrow at either end. Move the old and new rows in 32
+ * HBlanks before scanline 64. No animation upload runs on that refresh. */
+void choice_tiles(uint8_t row, uint8_t selected) {
     uint8_t previous = CURRENT_BANK;
     SWITCH_ROM(UI_BANK);
-    for (uint8_t row = 0; row < 4; ++row) {
-        uint8_t y = 9 + row;
-        const uint8_t *tiles = second ? UI_PAIR + row * 10 : UI_MENU + y * 20 + 5;
+    uint8_t tile = TITLE_LABEL_TILE + 16 * row;
+    const uint8_t *src =
+        selected ? UI_SELECTED + ((uint16_t)row << 8) : UI_COMMON + (uint16_t)(tile - 128) * 16;
+    if (LCDC_REG & LCDCF_ON) {
         __critical {
-            set_bkg_tiles(5, y, 10, 1, tiles);
+            hblank_copy_destination = (uint8_t *)(0x8000u + (uint16_t)tile * 16);
+            hblank_copy_vram(src, 16);
+        }
+    } else {
+        set_bkg_data(tile, 16, src);
+    }
+    for (uint8_t i = 0; i < 2; ++i) {
+        uint8_t y = 8 + row * 2 + i;
+        const uint8_t *edge = UI_MENU + y * 20 + 5;
+        __critical {
+            set_bkg_tile_xy(5, y, selected ? TITLE_ARROW_TILE + i * 2 : edge[0]);
+            set_bkg_tile_xy(14, y, selected ? TITLE_ARROW_TILE + 1 + i * 2 : edge[9]);
         }
     }
     SWITCH_ROM(previous);

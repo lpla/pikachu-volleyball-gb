@@ -18,18 +18,40 @@ static void DECIDE(void) {
         (target <= court_left || target >= (side ? COURT_WIDTH + NET_X : NET_X))) {
         target = court_left + NET_X / 2;
     }
+    if (anticipation) {
+        /* Repeated centered contacts can juggle the ball forever near
+         * a wall. Move behind the next landing to send it toward the net.
+         * Leave 12 units for the largest dead zone (bold + 8) inside
+         * the normal 32-unit hitbox. Only the movement target changes. */
+        if (self_passes == SELF_PASS_LIMIT) {
+            target += side ? 20 : -20;
+        }
+        if (follow_ticks) {
+            --follow_ticks;
+            target = ball.x;
+        }
+        /* Recover while the ball is out of blocking range. */
+        if (side ? (ball.land < NET_X && ball.x < NET_X - PLAYER_HALF)
+                 : (ball.land >= NET_X && ball.x > NET_X + PLAYER_HALF)) {
+            target = recovery_x;
+        }
+    }
     if (magnitude(target - player->x) > bold + 8) {
         input->x = player->x < target ? 1 : -1;
     } else if (multiple_of_20(random15())) {
         player->stand = random15() & 1;
     }
     if (player->state == IDLE) {
-        if (vx < bold + 3 && distance < PLAYER_HALF && ball.y < 10 * bold + 84 && ball.vy > 0) {
+        /* Reject distant blocks and high balls before the longer tests.
+         * Reading rng does not consume a draw, so these checks can be
+         * reordered without changing a single Classic decision. */
+        if (distance < PLAYER_HALF && vx < jump_limit[side] &&
+            (!anticipation || !opening_shot || (rng & 15) < anticipation) &&
+            ball.y < 10 * bold + 84 && ball.vy > 0) {
             input->y = -1;
         }
-        if (ball.land > court_left && ball.land < court_right &&
-            distance > 5 * bold + 2 * PLAYER_HALF && ball.x > court_left && ball.x < court_right &&
-            ball.y > 174) {
+        if (ball.y > 174 && ball.land > court_left && ball.land < court_right &&
+            ball.x > court_left && ball.x < court_right && distance > 5 * bold + 2 * PLAYER_HALF) {
             input->hit = 1;
             input->x = player->x < ball.x ? 1 : -1;
         }
@@ -184,6 +206,18 @@ static void CONTACT(void) {
     } else {
         ball.power = 0;
     }
+    /* Count a contact only once. A return by the human restarts the
+     * decision about where to receive and clears the self-pass count. */
+    if (anticipation && !(cpu_mask & (side ? CPU_RIGHT : CPU_LEFT))) {
+        self_passes = 0;
+        uint8_t early = (random15() & 15) < anticipation;
+        /* A receiver knows when service starts. Cut the maximum delay
+         * from 15 to 7 ticks on a power serve, whichever way it travels. */
+        follow_ticks = early ? 0 : opening_shot && ball.power ? (rng & 7) : 15;
+    } else if (anticipation && self_passes < SELF_PASS_LIMIT) {
+        ++self_passes;
+    }
+    opening_shot = 0;
     ball.land = predict(ball.vx, ball.vy, 0);
     landing_known = 1;
 }

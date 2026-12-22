@@ -1,4 +1,5 @@
-/* Start from open boot ROMs and send only button presses. The markers in probe.h separate
+/* Only the localized intro and continuous rally fixtures seed WRAM.
+ * The language tour uses buttons. The markers in probe.h separate
  * LCD-off loading time from regular frames. GB_run counts 8 MHz units, so divide by two to
  * get T-cycles at normal speed. */
 #include <sameboy/gb.h>
@@ -9,6 +10,8 @@
 #include <assert.h>
 #include "cartridge.h"
 #include "keys.h"
+#include "game.h"
+#include "front.h"
 #include "art.h"
 #include "opening.h"
 #include "opening.inc"
@@ -16,7 +19,8 @@
 static Cartridge ram;
 #define R(k) (*ram.k)
 #define R16(k) word_at(ram.k)
-static FILE *trace, *stats, *vid, *snd;
+static FILE *trace, *stats, *vid, *snd, *apu;
+static bool arranged;
 static char prefix[512];
 static uint32_t pixels[160 * 144];
 static uint64_t counter, lastv, begin, phys, span, peak, misses, active, steps, timing, samples,
@@ -25,15 +29,14 @@ static unsigned late_scroll, scroll_writes, max_delay, queued_beach;
 enum {
     LEFT_GAME,
     CPU_DEMO,
-    RIGHT_PRACTICE,
-    AUTO_DEMO,
-    TITLE_SEQUENCE,
+    SLOW_GAME,
+    TITLE_SEQUENCE = 4,
     MUSIC_TEST,
     LANGUAGE_TOUR,
     CPU_RALLY,
     SOLO_RALLY
 };
-static int menu_wait;
+static int menu_wait, menu_offset;
 static unsigned target_language, checks;
 static int skip, opening_stage, entrance[5], voice_count, impact_count, simultaneous;
 static unsigned front_start, front_max, front_gaps, front_tasks;
@@ -94,19 +97,29 @@ static const uint8_t *language_data(GB_gameboy_t *gb, const uint8_t *address) {
 /* Compare the live menu to the same maps compiled into the cartridge. A tile write
  * lost during LCD mode 3 can leave just one square blank even when animation timing and
  * controller input are correct. VRAM rows span 32 tiles. CGB attributes live in bank 1. */
-static void check_selection(GB_gameboy_t *gb, int two_players) {
-    const uint8_t *map = language_data(gb, two_players ? UI_PAIR : UI_MENU);
+static void check_selection(GB_gameboy_t *gb, unsigned selected) {
+    const uint8_t *map = language_data(gb, UI_MENU);
+    const uint8_t *common = language_data(gb, UI_COMMON);
+    const uint8_t *labels = language_data(gb, UI_SELECTED);
     const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
-    for (unsigned row = 0; row < 4; ++row) {
-        for (unsigned col = 0; col < 10; ++col) {
-            unsigned x = 5 + col, y = 9 + row;
-            unsigned src = two_players ? 10 * row + col : 20 * y + x;
-            unsigned dst = 0x1800 + 32 * y + x;
-            unsigned tile = map[src];
-            unsigned attr = (two_players ? second_attr : front_attr)[src];
+    unsigned fixed_bytes = (TITLE_LABEL_TILE - 128) * 16;
+    assert(selected < TITLE_ROWS);
+    assert(!memcmp(vram + 0x800, common, fixed_bytes));
+    for (unsigned i = 0; i < TITLE_ROWS; ++i) {
+        const uint8_t *base = i == selected ? labels : common + fixed_bytes;
+        assert(!memcmp(vram + TITLE_LABEL_TILE * 16 + i * 256, base + i * 256, 256));
+    }
+    for (unsigned y = 8; y < 8 + 2 * TITLE_ROWS; ++y) {
+        for (unsigned x = 5; x < 15; ++x) {
+            unsigned src = 20 * y + x, dst = 0x1800 + 32 * y + x;
+            int active = (y - 8) / 2 == selected;
+            unsigned tile = active && (x == 5 || x == 14)
+                                ? TITLE_ARROW_TILE + 2 * (y & 1) + (x == 14)
+                                : map[src];
+            unsigned attr = active ? 6 : front_attr[src];
             if (vram[dst] != tile || (GB_is_cgb_in_cgb_mode(gb) && vram[dst + 0x2000] != attr)) {
-                fprintf(stderr, "%dP selection mismatch at (%u,%u), tile %u expected %u\n",
-                        1 + two_players, x, y, vram[dst], tile);
+                fprintf(stderr, "Row %u mismatch at (%u,%u), tile %u expected %u\n", selected, x, y,
+                        vram[dst], tile);
                 exit(5);
             }
         }
@@ -118,25 +131,34 @@ static void check_selection(GB_gameboy_t *gb, int two_players) {
  * directly to the running game. */
 static void check_language(GB_gameboy_t *gb) {
     const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
-    if (frame == 8) {
+    if (frame == 7 || frame == 11 || frame == 14) {
+        assert(!R(language) && R(screen) == FRONT);
+        check_selection(gb, 0);
+    }
+    if (frame == 32) {
         assert(R(language) == LANGUAGE_COUNT - 1);
     }
-    if (frame == 16) {
+    if (frame == 36) {
         assert(!R(language));
     }
-    if (frame == 46 || frame == 104) {
+    if (frame == 85) {
+        assert(R(screen) == MENU);
+    }
+    if (frame == 89 || frame == 104) {
         assert(R(language) == target_language);
-        check_selection(gb, 0);
-        assert(!memcmp(vram + 0x800, language_data(gb, UI_COMMON), 128 * 16));
-        picture(frame == 46 ? "front" : "back");
+        check_selection(gb, frame == 89 ? SETTINGS : PLAY_SOLO);
+        picture(frame == 89 ? "back" : "front");
         ++checks;
+    }
+    if (frame == 109) {
+        check_selection(gb, SETTINGS);
     }
     if (frame == 62 || frame == 70 || frame == 78) {
         unsigned expected = (target_language + LANGUAGE_COUNT - (frame == 70)) % LANGUAGE_COUNT;
         assert(R(language) == expected && R(cursor) == 4);
         const uint8_t *choice = language_data(gb, UI_CHOICES);
-        assert(!memcmp(vram + 0x1800 + 15 * 32 + 11, choice + 16 * 8, 8));
-        assert(vram[0x1800 + 15 * 32 + 1] == choice[17 * 8]);
+        assert(!memcmp(vram + 0x1800 + 12 * 32 + 10, choice + 10 * 10, 10));
+        assert(vram[0x1800 + 12 * 32 + 1] == choice[11 * 10]);
         picture(frame == 70 ? "previous" : "options");
         ++checks;
     }
@@ -334,6 +356,18 @@ static void emit_trace(void) {
                 R(cpu_mask) & CPU_RIGHT ? none : buttons);
 }
 static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
+    /* The timer can play the first note between music() and DISPLAY_ON.
+     * Arm on NR51 routing the pulse channels, independently of the LCD.
+     * Keep recording through the last mute when leaving the court. */
+    if (apu && addr >= 0xff10 && addr <= 0xff3f) {
+        static int recording;
+        if (recording) {
+            fprintf(apu, "%llu,%d,%u,%u,%u,%d\n", (unsigned long long)counter, local, addr - 0xff00,
+                    v, R(paused), R(screen) == MATCH);
+        } else if (addr == 0xff25 && v == 0xff && R(screen) == MATCH) {
+            recording = 1;
+        }
+    }
     if ((addr == 0xff69 || addr == 0xff6b) && GB_is_cgb_in_cgb_mode(gb)) {
         unsigned bank = addr == 0xff6b;
         unsigned index = GB_safe_read_memory(gb, addr - 1) & 63;
@@ -381,12 +415,6 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
     switch (v) {
     case STUDIO_VISIBLE:
         if (sequence == TITLE_SEQUENCE) {
-            /* The shortcut restarts the studio scene. Time the entire
-             * animation from the first frame in the chosen language. */
-            skip = R(language) != target_language;
-            if (skip) {
-                break;
-            }
             started = 1;
             local = 0;
             opening_stage = 1;
@@ -402,7 +430,7 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         }
         break;
     case TITLE_INTERACTIVE:
-        if (sequence == LANGUAGE_TOUR) {
+        if (skip) {
             skip = 0;
             started = 1;
             local = 0;
@@ -423,6 +451,12 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         }
         break;
     case SCREEN_LOADING:
+        /* Set the locale before the first studio frame for the intro
+         * fixture only. LANGUAGE_TOUR exercises the real controls. */
+        if (sequence == TITLE_SEQUENCE && !started) {
+            uint8_t *w = GB_get_direct_access(gb, GB_DIRECT_ACCESS_RAM, NULL, NULL);
+            w[ram.language - w] = target_language;
+        }
         on_court = 0;
         in_frame = 0;
         break;
@@ -433,6 +467,16 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         local = 0;
         break;
     case COURT_VISIBLE:
+        if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
+            /* Replay the old continuous rallies on the shipping ROM.
+             * The menu no longer offers a scoreless game or a CPU slot.
+             * Set those two bytes once before the first tick. Never
+             * touch inputs, RNG, timing or the running simulation. */
+            uint8_t *w = GB_get_direct_access(gb, GB_DIRECT_ACCESS_RAM, NULL, NULL);
+            assert(R(cpu_mask) == CPU_RIGHT && R(goal) == MATCH_POINTS);
+            w[ram.goal - w] = 0;
+            w[ram.cpu_mask - w] = sequence == CPU_RALLY ? CPU_BOTH : CPU_RIGHT;
+        }
         started = on_court = 1;
         local = 0;
         matches++;
@@ -520,60 +564,70 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
  * of host speed. */
 static unsigned keys(void) {
     if (skip) {
-        if (sequence == TITLE_SEQUENCE) {
-            static unsigned presses;
-            return (++presses & 1) ? KEY_RIGHT : 0;
-        }
-        return sequence == LANGUAGE_TOUR ? KEY_START : KEY_SELECT;
+        return KEY_START;
     }
     if (!started) {
         return 0;
     }
     int n = local;
-    if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
-        /* Reproduce a specific RNG seed using button timing only. Set
-         * 30 Hz and FREE with all sound enabled. The last RIGHT resets
-         * idle, then START samples it after menu_wait refreshes. */
-        if (on_court) {
-            return 0;
-        }
-        if (n == 7 && sequence == CPU_RALLY) {
-            return KEY_LEFT;
-        }
-        if (n == 15 || n == 31) {
-            return KEY_DOWN;
-        }
-        if (n == 23 || n == 39) {
-            return KEY_RIGHT;
-        }
-        return n == 39 + menu_wait ? KEY_START : 0;
-    }
     if (sequence == LANGUAGE_TOUR) {
         if (on_court) {
             return (n == 225 || n == 236) ? KEY_START : 0;
         }
-        // Test wraparound, choose a language, cycle through the previous
-        // language in Options, then return to the title and start a match.
-        if (frame == 4 || frame == 66) {
+        /* Left, Right and Select must do nothing on the title. Navigate
+         * to Language through the fourth entry, then test both wraps. */
+        if (frame == 4 || frame == 28 || frame == 66) {
             return KEY_LEFT;
         }
-        if (frame == 12 || frame == 74 ||
-            (frame >= 18 && frame % 6 == 0 && (unsigned)frame < 18 + 6 * target_language)) {
+        if (frame == 8 || frame == 34 || frame == 74 ||
+            (frame >= 38 && (frame - 38) % 5 == 0 && (unsigned)frame < 38 + 5 * target_language)) {
             return KEY_RIGHT;
         }
-        if (frame == 50) {
+        if (frame == 12) {
             return KEY_SELECT;
         }
-        if (frame == 58) {
+        if (frame == 15 || frame == 23 || frame == 106) {
             return KEY_UP;
         }
-        if (frame == 82) {
-            return KEY_DOWN;
+        if (frame == 19) {
+            return KEY_A;
         }
-        if (frame == 92) {
+        if (frame == 86) {
             return KEY_B;
         }
-        return frame == 112 ? KEY_START : 0;
+        if (frame == 90 || frame == 110) {
+            return KEY_DOWN;
+        }
+        return frame == 82 || frame == 112 ? KEY_START : 0;
+    }
+    if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
+        if (on_court) {
+            return 0;
+        }
+        /* The seed depends on the interval between moving the title
+         * cursor to Classic and pressing Start. Shift the whole script
+         * to exercise different audio phases with identical inputs. */
+        n = frame - menu_offset;
+        if (n == 1) {
+            return KEY_UP;
+        }
+        if (n == 4) {
+            return KEY_A;
+        }
+        if (n == 10 || (arranged && n == 26)) {
+            return KEY_DOWN;
+        }
+        if (n == 18 || (arranged && n == 34)) {
+            return KEY_RIGHT;
+        }
+        if (n == (arranged ? 47 : 31)) {
+            return KEY_B;
+        }
+        int classic = arranged ? 62 : 38;
+        if (n == classic) {
+            return KEY_DOWN;
+        }
+        return n == classic + 1 + menu_wait ? KEY_START : 0;
     }
     if (!on_court) {
         if (sequence == TITLE_SEQUENCE) {
@@ -588,49 +642,68 @@ static unsigned keys(void) {
             }
             return n == 125 ? KEY_START : 0;
         }
+        n = frame;
+        if (sequence == LEFT_GAME && !arranged) {
+            return n == 17 ? KEY_START : 0;
+        }
+        if (n == 1) {
+            return KEY_UP;
+        }
+        if (n == 4) {
+            return KEY_A;
+        }
         switch (sequence) {
-        case CPU_DEMO: /* Demo, 30 Hz, five points. */
-            if (n == 7 || n == 39 || n == 47) {
+        case CPU_DEMO:
+        case SLOW_GAME:
+            if (n == 15 || n == 30) {
+                return KEY_DOWN;
+            }
+            if (n == 23) {
+                return sequence == CPU_DEMO ? KEY_RIGHT : KEY_LEFT;
+            }
+            if (n == 27) {
+                return KEY_B;
+            }
+            return sequence == SLOW_GAME && n == 55 ? KEY_START : 0;
+        case MUSIC_TEST: /* Slow Classic leaves time for two full loops. */
+            if (n == 7 || n == 23 || n == 39 || n == 55) {
+                return KEY_DOWN;
+            }
+            if (n == 15) {
                 return KEY_LEFT;
             }
-            if (n == 15 || n == 31) {
+            if ((arranged && n == 31) || n == 47) {
+                return KEY_RIGHT;
+            }
+            if (n == 51) {
+                return KEY_B;
+            }
+            return n == 63 ? KEY_START : 0;
+        case LEFT_GAME:
+            if (n == 7 || n == 15 || n == 30) {
                 return KEY_DOWN;
             }
             if (n == 23) {
                 return KEY_RIGHT;
             }
-            return n == 55 ? KEY_START : 0;
-        case RIGHT_PRACTICE: /* P2, 20 Hz, practice. */
-            if (n == 7 || n == 39) {
-                return KEY_RIGHT;
-            }
-            if (n == 15 || n == 31) {
-                return KEY_DOWN;
-            }
-            if (n == 23) {
-                return KEY_LEFT;
-            }
-            return n == 47 ? KEY_START : 0;
-        case AUTO_DEMO:
-            if (n == 7) {
-                return KEY_LEFT;
+            if (n == 27) {
+                return KEY_B;
             }
             return n == 39 ? KEY_START : 0;
-        case MUSIC_TEST: /* Endless practice, music only, no pause at frame 440. */
-            if (n == 7 || n == 15 || n == 31) {
-                return KEY_DOWN;
-            }
-            if (n == 23 || n == 39 || n == 47) {
-                return KEY_RIGHT;
-            }
-            return n == 55 ? KEY_START : 0;
         default:
-            return n == 16 ? KEY_START : 0;
+            return 0;
         }
     }
-    if (sequence == CPU_DEMO || sequence == AUTO_DEMO || sequence == TITLE_SEQUENCE ||
-        sequence == MUSIC_TEST) {
+    if (sequence == CPU_DEMO || sequence == TITLE_SEQUENCE || sequence == MUSIC_TEST) {
         return 0;
+    }
+    if (arranged && sequence == LEFT_GAME) {
+        if (n == 970) {
+            return KEY_START;
+        }
+        if (n == 980) {
+            return KEY_SELECT;
+        }
     }
     if (n == 440 || n == 493) {
         return KEY_START;
@@ -652,9 +725,13 @@ static FILE *output(const char *suffix) {
     return f;
 }
 int main(int argc, char **argv) {
-    if (argc != 9 && argc != 10) {
+    if (argc > 1 && !strcmp(argv[argc - 1], "--gb")) {
+        arranged = true;
+        --argc;
+    }
+    if (argc < 9 || argc > 11) {
         fprintf(stderr, "usage: sameboy ROM NOI BOOT dmg|cgb profile frames output_prefix "
-                        "video_frames [language|menu_wait]\n");
+                        "video_frames [language|menu_wait [menu_offset]] [--gb]\n");
         return 2;
     }
     int cgb = !strcmp(argv[4], "cgb");
@@ -662,10 +739,21 @@ int main(int argc, char **argv) {
     int limit = atoi(argv[6]);
     capture = atoi(argv[8]);
     if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
-        assert(argc == 10);
+        assert(argc == 10 || argc == 11);
+        if (argc == 11) {
+            menu_offset = atoi(argv[10]);
+            assert(menu_offset >= 0 && menu_offset < 7);
+            limit += menu_offset;
+        }
+        /* Account for the extra button presses in Options. Keep the
+         * same seed and the same number of frames on court. */
+        if (arranged) {
+            limit += 24;
+        }
         menu_wait = atoi(argv[9]);
         assert(menu_wait > 1 && menu_wait < 448);
-    } else if (argc == 10) {
+    } else if (argc > 9) {
+        assert(argc == 10);
         target_language = atoi(argv[9]);
     }
     assert(target_language < LANGUAGE_COUNT);
@@ -699,6 +787,9 @@ int main(int argc, char **argv) {
     if (capture || sequence == MUSIC_TEST) {
         snd = output("pcm");
     }
+    if (arranged && (sequence == MUSIC_TEST || sequence == LEFT_GAME || capture)) {
+        apu = output("apu");
+    }
     GB_set_write_memory_callback(gb, write_cb);
     while (frame < limit && counter < (uint64_t)(limit + 1500) * 140448) {
         counter += GB_run(gb);
@@ -727,6 +818,9 @@ int main(int argc, char **argv) {
     printf("Beach pending=%u\n", queued_beach);
     printf("Events voice=%d impact=%d simultaneous=%d\n", voice_count, impact_count, simultaneous);
     picture("last");
+    if (apu) {
+        fclose(apu);
+    }
     fclose(trace);
     fclose(stats);
     if (vid) {

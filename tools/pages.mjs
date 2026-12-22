@@ -17,14 +17,16 @@ const fields = {
   stampColors: 36,
   common: 128 * 16,
   menu: 360,
-  pair: 40,
+  selected: 4 * 16 * 16,
   settings: 255 * 16,
   settingsCount: 1,
   settingsMap: 360,
-  choices: 19 * 8,
+  choices: 13 * 10,
   messages: 5 * 20,
   alphabet: 25 * 16,
   banners: 11 * 256,
+  bannerSpans: 11 * 2,
+  linkMap: 360,
 };
 export const offsets = {};
 let bytes = 0;

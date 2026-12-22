@@ -16,6 +16,7 @@ const files = [
   'art.inc',
   'audio.h',
   'audio.bin',
+  'drums.bin',
 ];
 const temporary = mkdtempSync('build/import-');
 try {
@@ -26,6 +27,10 @@ try {
       stdio: 'inherit',
     });
   }
+  execFileSync('python3', [resolve('tools/drums.py'), resolve(reference)], {
+    cwd: temporary,
+    stdio: 'inherit',
+  });
   const source = (name) => temporary + '/build/' + name;
   if (mode === '--check') {
     const changed = files.filter(

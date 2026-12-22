@@ -2,8 +2,8 @@
 #define TEST_CARTRIDGE_H
 
 /* Link the test harness to the emulator. The linker may move variables between cartridge
- * builds. Resolve symbols from base.noi into read-only WRAM views, even when starting a
- * match. */
+ * builds. Resolve symbols from base.noi into read-only WRAM views. The continuous
+ * rally fixture in sameboy.c uses separate writable access before the first tick. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,12 +14,15 @@
 
 /* Use the same ROM names to declare fields, find addresses and diagnose missing symbols in
  * both test runners. */
+#ifndef EXTRA_WATCHED
+#define EXTRA_WATCHED(X)
+#endif
 // clang-format off
 #define WATCHED(X)                                                                         \
     X(left) X(right) X(in1) X(in2) X(ball) X(rng) X(on_floor) X(pad) X(cpu_mask)            \
     X(match_seed) X(server) X(paused) X(screen) X(score1) X(score2) X(hz) X(goal) X(ended) \
-    X(audio) X(wait_ticks) X(break_ticks) X(slow) X(cursor) X(play_mode) X(sound)           \
-    X(voice_sound) X(link_status) X(beach_pending) X(language) X(shadow_OAM)
+    X(audio) X(effects) X(wait_ticks) X(break_ticks) X(slow) X(cursor) X(play_mode) X(sound)           \
+    X(voice_sound) X(link_status) X(beach_pending) X(language) X(shadow_OAM) EXTRA_WATCHED(X)
 // clang-format on
 
 #define FIELD(name) const uint8_t *name;
@@ -96,7 +99,7 @@ static Ball read_ball(const uint8_t *p) {
 static Input read_input(const uint8_t *p) {
     return (Input){(int8_t)p[0], (int8_t)p[1], p[2]};
 }
-static void record_step(FILE *out, const Cartridge *view, Input first, Input second) {
+static inline void record_step(FILE *out, const Cartridge *view, Input first, Input second) {
     Player p1 = read_player(view->left), p2 = read_player(view->right);
     Ball b = read_ball(view->ball);
     Input actual1 = read_input(view->in1), actual2 = read_input(view->in2);

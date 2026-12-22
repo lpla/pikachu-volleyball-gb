@@ -1,11 +1,15 @@
 // The menu and the court can use different alphabets. Pack only the glyphs
 // visible on each screen. All strings turn into tile IDs at build time.
 import { gameStart } from './japanese.mjs';
-import { wordmark, subtitle, bannerText } from './lettering.mjs';
+import { bannerText } from './lettering.mjs';
 import { board, put, rect, copy, label, textWidth, tile, bank, index } from './tiles.mjs';
 
 function row(text, width, set, centered = false) {
   const b = board(width * 8, 8, 3);
+  if (width === 10 && text.length > width && textWidth(text) <= width * 8) {
+    label(b, 0, 0, text, 0, 6);
+    return index(b, set);
+  }
   if ([...text].length > width) throw Error('Text too long: ' + text);
   const x = centered ? 4 * (width - text.length) : 0;
   // Keep the text aligned to the tile grid so adjacent strings share glyphs.
@@ -44,87 +48,113 @@ function banners(reduce, lang) {
   return output;
 }
 
+// The VRAM copier works in eight-byte blocks. Trim identical leading
+// and trailing blocks at build time. Keep every full frame in ROM too,
+// so a skipped animation step can always be displayed independently.
+function changedSpan(frame, i, frames) {
+  if (!i) return [0, 32];
+  const before = frames[i - 1].flat();
+  const after = frame.flat();
+  const changed = (v, j) => v !== before[j];
+  const first = after.findIndex(changed);
+  if (first === -1) return [0, 32];
+  const start = Math.floor(first / 8);
+  const end = Math.floor(after.findLastIndex(changed) / 8);
+  return [8 * start, end - start + 1];
+}
+
 export function buildInterface(reduce, lang, shared) {
   const title = board(160, 144, 3),
     attr = board(20, 18, 6);
-  rect(attr, 0, 0, 13, 4, 0);
-  rect(attr, 0, 4, 13, 2, 1);
-  rect(attr, 13, 0, 7, 7, 2);
-  if (lang.code === 'ja' || lang.code === 'ko') {
-    const base = 'messages/' + lang.code + '/';
-    const logo = reduce(base + 'pikachu_volleyball', 99, 29, 'logo').map((r) =>
-      r.map((x) => [3, 0, 2][x]),
-    );
-    copy(title, logo, 3, 2, 3);
-  } else {
-    const logo = wordmark(99, 28, lang);
-    copy(
-      title,
-      logo.map((row) => row.map((c) => (c === 0 ? 2 : 4))),
-      4,
-      4,
-      4,
-    );
-    copy(title, logo, 2, 2, 4);
+  // Settings and cable setup share artwork but have separate maps,
+  // headings and button hints. Both fit in the same tile alphabet.
+  const link = board(160, 144, 3);
+  function centered(canvas, y, text, color = 0, step = 6) {
+    const x = (160 - textWidth(text, step)) >> 1;
+    if (x < 0) throw Error('Line too wide ' + text);
+    label(canvas, x, y, text, color, step);
   }
-  copy(title, subtitle(reduce, lang), 8, 32, 3);
+  rect(attr, 0, 0, 20, 2, 1);
+  const ball = reduce('ball/ball_0', 16, 16, 'ball');
+  copy(title, ball, 8, 0, 0);
+  rect(attr, 1, 0, 2, 2, 2);
+  const sitter = reduce('sitting_pikachu', 23, 23, 'sit');
   copy(
     title,
-    reduce('sitting_pikachu', 50, 50, 'sit').map((r) => r.map((x) => [3, 0, 2, 3][x])),
-    106,
+    sitter.map((r) => r.map((x) => [3, 0, 2, 3][x])),
+    130,
     0,
     3,
   );
-  for (const [x, y] of [
-    [3, 36],
-    [142, 5],
-    [153, 48],
+  rect(attr, 16, 0, 4, 3, 0);
+  copy(link, title, 0, 0);
+  for (const [page, heading, action] of [
+    [title, lang.options, lang.change],
+    [link, lang.link, lang.play],
   ]) {
-    rect(title, x - 2, y, 5, 1, 1);
-    rect(title, x, y - 2, 1, 5, 1);
-    put(title, x, y, 0);
+    centered(page, 4, heading, 0, 8);
+    rect(page, 28, 15, 98, 1, 2);
+    rect(page, 0, 136, 160, 8, 2);
+    label(page, 6, 136, 'B ' + lang.back, 0, 6);
+    const hint = 'A ' + action;
+    label(page, 154 - textWidth(hint), 136, hint, 0, 6);
   }
-  rect(title, 8, 52, 144, 1, 2);
-  rect(attr, 0, 7, 2, 9, 4);
-  rect(attr, 10, 7, 10, 9, 5);
+  rect(attr, 0, 4, 2, 9, 4);
+  rect(attr, 10, 4, 10, 9, 5);
   lang.rows.forEach((text, i) => {
-    if (textWidth(text) > 56) throw Error('Row too wide ' + text);
-    label(title, 20, 56 + 16 * i, text, 0, 6);
+    if (textWidth(text) > 60) throw Error('Row too wide ' + text);
+    label(title, 18, 32 + 16 * i, text, 0, 6);
   });
-  rect(title, 0, 128, 160, 16, 2);
-  rect(attr, 0, 16, 20, 2, 3);
-  label(title, 6, 132, 'B ' + lang.back, 0, 6);
-  const start = 'START ' + lang.play;
-  label(title, 154 - textWidth(start), 132, start, 0, 6);
+  // Four-pixel spaces keep a six-pixel margin on both sides.
+  let x = 6;
+  for (const word of ['GB', 'PORT', 'Leopoldo', 'Pla', '@lpla']) {
+    label(title, x, 120, word, 1, 6);
+    x += textWidth(word) + 4;
+  }
+  // The only choice here is which console supplies the clock.
+  lang.roles.forEach((text, i) => centered(link, 32 + 24 * i, text, 0, 8));
+  lang.peer.forEach((text, i) => centered(link, 88 + 16 * i, text, 1));
+  rect(attr, 0, 17, 20, 1, 3);
   shared.data('settings_attr', attr);
 
   const set = bank(),
     settingsMap = index(title, set);
   const choices = [
-    ...lang.modes,
+    ...lang.matches,
     '20 FPS',
     '25 FPS',
     '30 FPS',
-    lang.free,
-    '5',
-    '10',
-    '15',
-    ...lang.sound,
+    'PCM',
+    'GB',
+    lang.effects[1],
+    ...lang.effects,
     lang.name,
     '>',
     ' ',
-  ].map((text) => row(text, 8, set));
-  if (set.tiles.length > 255) throw Error('Options tile overflow ' + lang.code);
+  ].map((text) => row(text, 10, set));
+  const linkMap = index(link, set);
+  if (set.tiles.length > 255)
+    throw Error('Options tile overflow ' + lang.code + ' ' + set.tiles.length);
   const hud = bank(),
     messages = lang.footer.map((text) => row(text, 20, hud, true));
+  if (
+    messages
+      .slice(0, 3)
+      .flat(Infinity)
+      .some((id) => id >= 21)
+  )
+    throw Error('In-game footer overlaps the side marker in ' + lang.code);
   if (hud.tiles.length > 25) throw Error('HUD tile overflow ' + lang.code);
+  const frames = banners(reduce, lang);
   return {
     settings: set.tiles,
     settingsCount: [set.tiles.length],
     settingsMap,
     choices,
+    linkMap,
     messages,
     alphabet: hud.tiles,
-    banners: banners(reduce, lang),
+    banners: frames,
+    bannerSpans: frames.map(changedSpan),
   };
 }

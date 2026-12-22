@@ -77,11 +77,86 @@ assignments in [predict.s](../src/predict.s).
   176 the ceiling and the net can both apply on one step. Keep the
   step-by-step predictor for these shots.
 
+The iterative loop checks height first. Above the net (`y < 177`) it
+can fall through to the vertical step without checking X. It also checks
+the high byte of the step budget only when the low byte runs out. These
+shorter paths preserve every predicted step, including the final one.
+
 The computer also uses remainders to make decisions. Both 256 and 16
 leave remainder 1 when divided by 3 or 5. [remainders.h](../src/remainders.h)
 uses this to reduce a 16-bit number to a table index from 0 to 45. A
 multiple of 20 must also pass the low-two-bits test for divisibility by 4.
-Each decision consumes exactly the same random draws as the reference.
+In Classic each decision consumes the same random draws as the reference.
+The web version normally uses `Math.random()`. The cartridge uses a
+16-bit generator seeded from menu timing. For a meaningful comparison
+[the test](../tests/oracle.mjs) supplies the same stream to both.
+The original Windows executable's random sequence remains unknown.
+
+## Story and match format
+
+[The title](../src/front.c) keeps its cursor separate from the last
+confirmed game. **B** restores the highlighted entry. Only the title
+can start a demo. [Options](../src/options.c) edits the five global
+settings. Its language row is the only place that calls
+`change_language()`. Link shares the font and cursor code, with a
+separate screen for selecting the clock owner and peer.
+
+[The results screen](../src/modes.c) tracks two independent counters.
+`round_index` identifies the opponent and beach. `leg` distinguishes the
+first game from the return game. A side change preserves both scores.
+Only a win advances the round. After a loss or a tied total, starting
+again resets both counters, clears the scores and loads Dawn. Each game
+ends at three points in Story and fifteen in Classic and Link.
+
+The right side serves first in Story, then service alternates with the
+total number of points. During the celebration `server` still names the
+scorer. [The match loop](../src/match.c) updates it just before calling
+`serve()`. Moving the first ball after `new_match()` avoids drawing two
+more random numbers for the players' opening styles. Classic keeps its
+left opening serve and winner-serves rule.
+
+Only Story calls `story_opponent()` after `new_match()`. When the human
+hits the ball, one draw determines whether the opponent follows the
+predicted landing immediately. The threshold rises from 1 to 9, 12, 14
+and 16 out of 16. On a late read the CPU follows the ball's current X
+for 15 ticks. A power serve travels 20 court units per tick and can
+cross the net from the service position in eight ticks. Since the
+receiver can get ready before service, limit that delay to 0–7 ticks
+on the opening shot. The server uses the same skill threshold to decide
+when to attempt a jump serve. Both sides use the original movement,
+collision and shot rules.
+
+When the ball is safely on the other side, the first opponent returns
+to the middle of its own half. From round two that target moves four
+walking steps (24 court units) toward the net. Mirror the position when
+the human switches sides. Later opponents also consider a jump against
+shots travelling three units per tick faster. This changes when they
+attempt a block. Their jump height, foot speed and hitbox stay the same.
+
+[The CPU](../src/player.inc) rejects a block outside the contact radius
+and a dive against a high ball before doing any of the more expensive
+tests. The jump threshold depends on the boldness drawn at service,
+so it can be cached for the whole rally. Reading the low bits of
+`rng` during a serve leaves the generator untouched. Moving the distance
+test ahead of that read preserves the order of every random draw.
+
+A centered contact can send the ball back to the same player indefinitely.
+After four successive touches by the CPU, aim 20 units behind the next
+landing, toward the back line. This leaves room for the largest movement
+dead zone of 12 inside the 32-unit half-width. A normal off-center bump
+then sends the ball toward the net. A human touch or a new serve resets
+the count. This adjustment is confined to Story.
+
+For a pair of games, the second game starts with the first seed. The
+opening side stays fixed while the people swap, giving each the first
+serve once. The court always shows the left score first. Only the result
+screen uses `human_right` to add up the scores from each player's point
+of view. A 5–4 win for the right side twice is a 9–9 draw.
+
+Bank 1 holds the atlas and `game_frame()`. The main loop keeps it selected
+between refreshes, so the call costs the same as a call within one bank.
+[The packer](../tools/pack.mjs) checks the address and rejects overlaps
+between the mode screens and the compressed title.
 
 ## From the court to the LCD
 
@@ -105,6 +180,13 @@ image. [objects.s](../src/objects.s) fills the shadow table in work RAM.
 Only a new drawing needs a DMA transfer at the next VBlank. Skipping
 redundant transfers gives the audio timer a better chance to run on time.
 
+Story ends at three points, so [the scoreboard](../src/fonts.c) can use
+the four patterns for the tens digit to show the round. A two-leg game
+can go to fifteen. Its side marker uses four footer patterns reserved
+for cable messages. The renderer restores those patterns on disconnect.
+[The horizon](../tools/coastline.mjs) fits the original 49 mountain
+patterns. Rallies keep the same sprite budget and moving clouds.
+
 [video.c](../src/video.c) handles two different ways to lose pixels.
 
 - An interrupt between a status check and a write can push the write into
@@ -113,10 +195,17 @@ redundant transfers gives the audio timer a better chance to run on time.
   and both bytes of a color together. Let interrupts run between attempts.
 - A successful write can arrive too late for this refresh. If a banner is
   already visible, wait until the LCD has scanned line 55 before replacing
-  its 256 bytes. The next refresh sees the complete new size. After the wait
+  its patterns. The next refresh sees the complete new size. After the wait
   there is time for 88 lines. Each aligned eight-byte block is copied in
   groups of three, three and two. The longest group finishes 72 clock cycles
   after the status check, inside the 80 cycles of sprite search.
+
+At 25 Hz several refreshes can request the same banner size.
+`visible_banner` remembers the last one. For each language,
+[ui.mjs](../tools/ui.mjs) compares adjacent sizes in eight-byte blocks.
+The renderer copies from the first changed block through the last. A first
+frame or a skipped size needs all 256 bytes. [The asset tests](../tests/tools.mjs)
+rebuild each size from these partial copies and compare it with the full image.
 
 The clouds share their patterns across two scrolling bands. Update them
 before the first band needs them. [art.mjs](../tools/art.mjs) verifies that
@@ -143,6 +232,27 @@ horizontal blank into the hidden half of video RAM. [front.c](../src/front.c)
 switches [tile addressing modes][tiles] to show the completed frame. The
 menu text stays in the area shared by both modes.
 
+The 128 shared patterns divide into 60 for the static labels and
+credits, four for the selection arrows and 16 for each of the four
+choices. [Moving the cursor](../src/pages.c) replaces two rows of
+patterns, one HBlank per tile. The first menu row begins on line 64.
+All languages use the same nine-step pulse and the Japanese outline.
+[The lettering code](../tools/lettering.mjs) fills holes left by the
+original glyphs before drawing a translation. The angle belongs to the
+Japanese lettering itself. The other scripts rise one pixel every two
+columns while the outline expands around the same anchor. [The asset tests](../tests/tools.mjs)
+decode the packed pixels and compare the edges of every row and column
+to the Japanese version, including the initial zoom.
+
+The court leaves object positions in hardware OAM. The CGB still fetches
+these objects with display bit LCDC.1 clear. This can shorten the next
+HBlank enough to lose bytes from the end of a tile. Clearing the shadow
+table in work RAM alone has no effect until another DMA transfer.
+`reset_display()` clears hardware OAM directly while the LCD is stopped.
+[The title test](../tests/title.c) follows page flips and compares all
+126 visible tiles against the layer lists in ROM after menu, language
+and match changes.
+
 [Each language](../tools/languages.mjs) has a [bank](../tools/layout.mjs)
 with the same layout. Changing language selects a different bank. For
 example, `UI_MESSAGES` always points to five rows of 20 tile IDs. The court
@@ -150,7 +260,7 @@ loads up to 25 distinct text tiles once, so displaying a pause message
 costs the same in Japanese and English. The language stays on the local
 console and never enters the link protocol.
 
-### Sound and link play
+### Streaming PCM
 
 [sound.c](../src/sound.c) sends 32 four-bit samples at a time to the
 [wave channel][audio]. While one packet plays, the timer interrupt mixes
@@ -164,15 +274,152 @@ An integer midpoint gives a constant table. During a run of silent packets
 the timer still advances the music, but leaves the first constant table
 playing. Restarting the channel would interrupt it 256 times per second.
 
+[The converter](../tools/audio.mjs) pads the **start** of the first
+music bank. The last packet then ends exactly at `$7fff`. Reading its
+16 bytes advances HL to `$8000`, the same boundary as every other bank.
+The mixer only needs to check for the end of the song at that boundary.
+It saves the next address directly. The low byte wraps every 16 packets,
+which is the only time the high byte can change.
+
+[High RAM](../src/vectors.s) holds a 16-byte mix buffer and its output
+gain. A direct `LDH` store here takes 12 T-cycles, saving four cycles on
+each byte copied from ROM. The same addressing mode lets the iterative
+[flight predictor](../src/predict.s) update its two-byte step budget
+without spilling another register. The linker allocates both areas after
+the runtime's DMA code. [pack.mjs](../tools/pack.mjs) checks the limit.
+
 Effects have two encodings in [the same bank](../tools/audio.mjs). The
 lower half uses levels 0–8. Adding a halved sample (0–7) then fits in four
-bits, so a carry can never corrupt the other sample in the byte. When
-only one effect plays, setting address bit 13 selects the 0–15 copy in the
-upper half. Halving the output gain keeps its level close to the mix.
+bits, so a carry can never corrupt the other sample in the byte. With
+music off and a single effect playing, address bit 13 selects the 0–15
+copy in the upper half. Halving the output gain keeps its level close
+to the mix.
+
+### Following an effect through the mixer
+
+The converter puts padding **before** each effect so it ends exactly
+on a 256-byte boundary. For example, the jump lasts 123 packets of
+16 bytes each. In its bank it starts at `$4050` and ends just before
+`$4800`. Adding 16 to the low address byte usually leaves the high byte
+alone. Only a carry can end the sound, so only then does the timer
+compare the next page with `$48`. There is no separate length counter.
+
+The timer keeps the high bytes in B and C for the voice and the
+impact. Zero is safe as an idle marker because the switchable ROM window
+starts at `$4000`. Bit 13 selects the wide copy for a solo effect.
+When the pointer crosses a page, the timer clears that bit before
+checking the end. Otherwise a solo effect could read into the next
+sample. A register holds the nibble mask `$ee` during attenuation,
+saving four T-cycles per byte after an eight-cycle setup.
+
+### Playing the Game Boy arrangement
+
+Start with [song.mjs](../tools/song.mjs). Each bar has 16 slots per
+channel. A note starts an attack, a dash extends it and a dot means rest.
+For example, the last six slots of the second bar play C4 D4 E4 G4 C5 E5
+on pulse 2 while pulse 1 bends a held G5. The wave channel shares
+sampled drums with effects. Noise supplies the cymbals.
+To change a note, edit the bar and run
+`make`. No asset conversion is needed.
+
+[score.mjs](../tools/score.mjs) compiles the notes into [register
+values](../src/score.h). For a pulse at frequency *f*, the timer period
+is `2048 − round(131072 / f)`. The lowest pulse frequency is 64 Hz,
+so the bass generally plays an octave higher than on the recording.
+The arrangement uses the gaps in the bass line for short harmonies.
+A 12.5% pulse reinforces the octave in the repeated riff. Widening
+every pulse to 50% would remove that octave along with the other even
+harmonics. Instead the opening and the sustained brass use a 25% pulse.
+The upper notes on pulse 2 during the intro and riff use a 50% pulse.
+Wider pulses also change the fundamental level, so the compiler sets the
+attack volume for each phrase. None of these choices cost time in the
+interrupt handler.
+
+A sixteenth at 150 BPM takes 25.6 timer interrupts. Rounding each one to
+26 would slow the tune down. The compiler rounds absolute onsets, then
+stores the intervals between them. Skipping rows without register
+writes or drum triggers saves 99 bank visits in a 416-slot loop.
+[score.c](../src/score.c) carries
+the remaining fraction across the 41.6-second loop. The interrupt starts
+any pending wave packet **before** it checks the row countdown. Only a
+new row needs the score bank. The player borrows the bank window, writes
+the pulse registers and starts any noise or sampled percussion.
+It restores the interrupted ROM bank before returning.
+
+### Sharing the wave channel
+
+In GB mode, CH3 plays both short drum samples and effects.
+[drums.py](../tools/drums.py) reads the stereo mix as mono at
+44,100 Hz. In the first pass through the tune, the same hits recur
+against different chords. Aligning the transients before averaging
+keeps the repeating waveform in phase. A hit can arrive 438 samples
+late. Ignoring that difference almost cancels parts of the low kick.
+
+The converter averages complex spectra in 1,024-sample windows. It
+attenuates bins where the power of the average is small compared with
+the average power. This suppresses unrelated notes. A melody that
+repeats with the drum can still leak through. Frequencies above
+4,096 Hz are lost when resampling to the wave channel rate.
+
+The noise channel supplies a short burst at each cymbal attack.
+[The compiler](../tools/score.mjs) distinguishes a kick with a closed
+hat from a kick alone. Only the former needs noise. A backbeat also
+carries a hat. The 15-bit noise sequence uses NR43 = `$02`. A closed
+hat starts at volume 3 and decays one step every 1/64 s. A crash
+starts at 4 and decays every 3/64 s. The hardware drives both envelopes.
+This approximates the timing and brightness of the cymbals. The
+original high-frequency waveform cannot be recovered from CH3.
+
+Bank 125 holds nine sounds, including a snare roll that would fall
+between the sixteenths of the [score](../tools/song.mjs). Each sound
+starts on a 256-byte boundary. The row needs only the high byte of
+its address and a packet count. The compiler strips silent tails.
+The next hit replaces the previous one. A rest lets the sample finish.
+
+When a voice begins, the timer selects a half-volume copy by setting
+address bit 13 for that packet. The address stored for the next packet
+still points to the original. Each four-bit sample of that copy is at
+most 7. Adding a voice at 0–8 fits in four bits. If an impact also
+arrives, halve the sum again before adding the impact. With no drum
+playing, start from a silent base of four per nibble. A full song in
+PCM mode spans 21 banks, so the timer halves those samples on demand.
+
+NR50 sets the gain of the entire stereo output. GB mode keeps
+it fixed so a sound effect cannot turn down the pulses. Pause freezes
+the score and PCM cursors and disconnects the music channels through
+NR51. Hardware length counters and envelopes can still expire.
+
+### Link play
 
 [link.c](../src/link.c) exchanges one byte per player per tick over the
 [serial port][serial]. Both machines simulate the same input pair and
-queue the next one. This adds one tick of input delay.
+queue the next one. This adds one tick of input delay. P1 sends an
+offer before either system starts the music. The top three bits identify
+a single game, the first leg or the return leg. A fresh game cannot join
+a return leg. The remaining five bits encode speed (two bits), music
+(two bits) and effects (one bit). A fourth speed or music value is invalid.
+Language never crosses the cable.
+
+P2 stores its own settings at the start of the series. Only the active
+format changes, leaving the local preference in `two_legs`. On exit
+`leave_modes()` restores the speed and audio settings. P1 keeps the
+clock even when both machines swap their controls for the second leg.
+
+The LCD refreshes about 59.73 times per second. At 30 game ticks per
+second, most commands arrive two refreshes apart, but roughly once in
+219 refreshes there are two consecutive sends. If P2 checks the serial
+register just before the last bit arrives, polling once per VBlank
+would leave the receiver unarmed for the first bits of the next byte.
+
+During play only P2 enables the [serial vector](../src/vectors.s) at
+`$0058`. The interrupt saves both the byte it sent and the byte it
+received, then arms the next transfer. Two slots let the main loop
+finish the previous tick while another pair arrives. The interrupt
+publishes a pair by advancing `produced` after both writes. The main
+loop advances `consumed` after both reads. Both counters wrap at 256,
+and their unsigned byte difference gives the queue depth. Overflow
+ends the session so the two games cannot silently diverge. The clock
+owner and all single-system games leave this interrupt disabled.
 
 ## Testing changes
 
@@ -198,7 +445,8 @@ Chinese characters, unpack the 8 px and 12 px monospaced BDF archives from
 [Fusion Pixel 2026.11.10](https://github.com/TakWolf/fusion-pixel-font/releases/tag/2026.11.10)
 into the same directory and run `node tools/font/subset.mjs /path/to/unpacked/fonts`.
 
-With `REF` set and FFmpeg installed, run `make assets` to regenerate
+To regenerate audio and graphics, install FFmpeg, Python 3, NumPy and
+SciPy. With `REF` set, run `make assets` to regenerate
 [native/](../native/), then `make` to rebuild the cartridge. All languages
 ship together. Use `make assets-check` to compare a fresh conversion with
 the committed files.
@@ -219,18 +467,74 @@ assembly directly on boundary cases and a deterministic sample. It checks
 the result, stack and ROM bank with interrupts off. Use the full game to
 measure frame times.
 
-The same target plays eight 30 Hz practice sessions on each
+The same target replays eight continuous rallies at 30 Hz on each
 model with music and effects enabled. Button timing selects the seed.
+To preserve these long sequences after removing the practice menu, the
+[runner](../tests/sameboy.c) sets the score target to zero and assigns
+the CPU players in emulator RAM once before the first tick. This only
+applies to profiles 7 and 8. The localized intro fixture sets the language
+before drawing the studio logo. The language tour reaches the same
+translations through Options using buttons alone.
 [check.mjs](../tests/check.mjs) verifies each rally against JavaScript and
 prints the cost of the same plays by tick number. In `build/*-stress-*.csv`,
 `elapsed` counts T-cycles from VBlank to `FRAME_END`, including interrupts
 and LCD waits. A refresh lasts 70,224 T-cycles. The `physics` column measures
 a part of that interval, so do not add the two columns.
 
+An audio interrupt arrives every 16,384 T-cycles. A small change in
+timing can move one whole interrupt into or out of a measured frame.
+Use `make stress-phase` to replay the same difficult smash with seven
+different delays **before** setting the options. Keep the final wait
+at 129 refreshes so the seed stays fixed. The resulting CSVs let you
+compare the same frame and the maximum over the entire rally separately.
+
+Use `make title-check` to run the return-to-title test alone. It also
+runs under `make check`. Use `make modes-check` to play all five rounds,
+lose in round two, restart at Dawn and verify two-leg totals. The controller
+in [modes.c](../tests/modes.c) only supplies button presses. The test
+also checks the scanline budget, audio channels and return to Classic.
+[The cable test](../tests/cable.c) connects a Game Boy and Game Boy Color,
+checks that P2 is listening for every data bit, compares both traces
+across the two games and checks the final draw. Frame timing on each
+system starts at its own VBlank.
+
+For a longer test, `make endurance` runs 240 returns to the title per
+model. It enters a match twice with each language and sound setting,
+pauses, resumes and leaves through the pause menu. The remaining
+returns exercise the language row, the Link selector and closing Options.
+It also plays two legs with GB music on both systems. The test starts
+P2 with PCM and checks the settings on every tick. The second run swaps
+the console models.
+
+`make difficulty` runs the [desktop comparison](../tests/difficulty.c)
+alone. For each of five rounds, play 2,000 fixed seeds per side and
+strategy. One controller chases the predicted landing and swings when
+close. Two others serve hard with a flat or high shot and aim straight
+on subsequent smashes. Count untouched serves, 3–0 wins, CPU wins and
+unfinished matches separately. The test compares opponents against
+these inputs. Human difficulty still needs playtesting.
+
 `make music-check` records a full loop and the start of the next one on
 both models. [music.py](../tests/music.py) aligns the introduction once,
 checks the quiet passage at 0.60–0.80 seconds and compares the full track
 in the 80–3,700 Hz band. This test needs FFmpeg, Python 3, NumPy and SciPy.
+
+Use `make stress-gb` to repeat the eight rallies with GB music.
+Extra button presses precede the same idle interval. Compare the
+`*-gb-stress-*.trace` files to their PCM counterparts to check that
+the plays match.
+
+`make arrangement-check` compares the actual pulse attacks against the
+[score](../tools/song.mjs) and checks loop timing on both models.
+[The test](../tests/arrangement.mjs) checks the clock, envelope and trigger
+time of every cymbal against the score. It reconstructs the
+first loop from the sample bank and the written drum pattern, then
+compares every packet against wave RAM. For effects it reconstructs the
+jump and a three-way overlap from a music-only run and the original
+effect bytes. The two sides of each packed byte are checked separately.
+It also exercises pause, resume and return to the title. The pitch check
+measures how closely the hardware plays the written notes. Deciding
+which voices to keep from the recording is a separate musical judgment.
 
 `make clean` removes the entire `build/` directory, including the test library.
 

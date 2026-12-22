@@ -79,6 +79,11 @@ extern uint8_t sound, voice_sound, cpu_mask, on_floor;
 void new_match(uint8_t mask, uint16_t seed);
 void serve(uint8_t to_right);
 
+/* Optional CPU opponent on either side in Story. Select 1..5 after new_match.
+ * The next new_match restores the original CPU on both sides. */
+enum { STORY_LENGTH = 5 };
+void story_opponent(uint8_t round);
+
 /* Supply the human inputs before calling. The CPU fills its own inputs. Read on_floor and
  * both sound events afterwards. The caller handles scoring and advances the impact effect
  * after presenting the frame. */

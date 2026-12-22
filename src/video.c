@@ -5,7 +5,9 @@
 #include <gb/metasprites.h>
 #include <gb/cgb.h>
 #include "beach.h"
+#include "game.h"
 #include "video.h"
+#include "modes.h"
 #include "art.h"
 #include "language.h"
 #include "sky.h"
@@ -223,7 +225,7 @@ void beach_step(void) {
     }
 }
 
-void menu_screen(void) {
+void menu_screen(uint8_t link) {
     DISPLAY_OFF;
     BGP_REG = 0xe4;
     LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
@@ -234,10 +236,22 @@ void menu_screen(void) {
         set_bkg_palette(0, 7, menu_pal);
         SWITCH_ROM(2);
         set_bkg_attributes(0, 0, 20, 18, settings_attr);
+        if (link) {
+            VBK_REG = 1;
+            fill_bkg_rect(0, 3, 20, 13, 6);
+            fill_bkg_rect(7, 4, 6, 4, 5);
+            VBK_REG = 0;
+        }
     }
     SWITCH_ROM(UI_BANK);
     set_bkg_data(0, *UI_SETTINGS_COUNT, UI_SETTINGS);
-    set_bkg_tiles(0, 0, 20, 18, UI_SETTINGS_MAP);
+    const uint8_t *map;
+    if (link) {
+        map = UI_LINK_MAP;
+    } else {
+        map = UI_SETTINGS_MAP;
+    }
+    set_bkg_tiles(0, 0, 20, 18, map);
     SWITCH_ROM(1);
 }
 /* A legal VRAM write can still tear a picture if the LCD scans it
@@ -271,27 +285,40 @@ line_ready:
 }
 // clang-format on
 
-/* A banner uses 8 × 2 patterns. Only the first upload needs to change the map and lock the
- * scrolling band. Restore rows (6,5) and (6,6) from the plain court to hide it. */
+/* The banner covers two rows of eight tiles. Several display refreshes can
+ * see the same animation step. Upload a given size only once, and only
+ * after the LCD has finished reading the old patterns. */
 void banner(uint8_t id) {
+    uint8_t previous = visible_banner;
+    if (previous == id) {
+        return;
+    }
     if (id) {
-        if (wind_locked) {
+        uint8_t offset = 0, blocks = 32;
+        if (previous) {
             after_line(56);
         }
         SWITCH_ROM(UI_BANK);
-        WRITE_PATTERNS(BANNER, 16, UI_BANNERS + ((uint16_t)(id - 1u) << 8));
+        /* Only consecutive sizes can reuse the unchanged borders.
+         * A first frame or a skipped size always gets a complete copy. */
+        if (previous && id == previous + 1) {
+            const uint8_t *span = UI_BANNER_SPANS + (id - 1) * 2;
+            offset = span[0];
+            blocks = span[1];
+        }
+        write_blocks((uint8_t *)(0x9000u + BANNER * 16u) + offset,
+                     UI_BANNERS + ((uint16_t)(id - 1u) << 8) + offset, blocks);
         SWITCH_ROM(1);
-        if (!wind_locked) {
+        if (!previous) {
             after_line(56);
-            wind_locked = 1;
             WRITE_ROW(6, 5, 8, banner_map);
             WRITE_ROW(6, 6, 8, banner_map + 8);
         }
-    } else if (wind_locked) {
+    } else {
         WRITE_ROW(6, 5, 8, &scene[5 * 20 + 6]);
         WRITE_ROW(6, 6, 8, &scene[6 * 20 + 6]);
-        wind_locked = 0;
     }
+    visible_banner = id;
 }
 static void score_tiles(uint8_t x, const uint8_t *tiles) {
     WRITE_ROW(x, 0, 2, tiles);
@@ -319,11 +346,29 @@ void points(uint8_t side, uint8_t score) {
     }
     WRITE_PATTERNS(idx, 4, digits + ((uint16_t)score << 6));
 }
-void no_points(void) {
-    score_tiles(2, scene);
-    score_tiles(17, scene);
+/* The last four footer glyphs are only needed while waiting for the
+ * cable or after a disconnect. During play they can label your side
+ * without borrowing the tens digit in a game to fifteen. */
+enum { MARKER = HUD + 21 };
+static uint8_t marker_column(void) {
+    return human_right ? (series == STORY ? 12 : 11) : 4;
 }
-void field_screen(uint8_t target) {
+
+void place_marker(const uint8_t *tiles) {
+    static const uint8_t cells[] = {MARKER, MARKER + 1, MARKER + 2, MARKER + 3};
+    WRITE_PATTERNS(MARKER, 4, tiles);
+    WRITE_ROW(marker_column(), 0, 4, cells);
+}
+
+void clear_marker(void) {
+    uint8_t x = marker_column();
+    WRITE_ROW(x, 0, 4, scene + x);
+    SWITCH_ROM(UI_BANK);
+    WRITE_PATTERNS(MARKER, 4, UI_ALPHABET + 21 * 16);
+    SWITCH_ROM(1);
+}
+
+void field_screen(void) {
     DISPLAY_OFF;
     BGP_REG = 0xe4;
     LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
@@ -345,7 +390,7 @@ void field_screen(uint8_t target) {
     set_bkg_data(HUD, BANNER - HUD, UI_ALPHABET);
     SWITCH_ROM(1);
     beach_reset(&beach);
-    displayed_cloud = displayed_wave = footer_on = wind_locked = 0;
+    displayed_cloud = displayed_wave = footer_on = visible_banner = 0;
     set_sprite_data(0, OBJ_COUNT, obj_tiles);
     set_bkg_tiles(0, 0, 20, 18, scene);
     /* Fill the twelve initially hidden columns. Scrolling SCX then wraps through all 32
@@ -372,9 +417,13 @@ void field_screen(uint8_t target) {
         set_sprite_palette(0, 5, sprite_pal);
         set_bkg_attributes(0, 0, 20, 18, scene_attr);
     }
-    if (target) {
-        points(0, 0);
-        points(1, 0);
+    if (beach_id != NOON) {
+        set_scene();
+    }
+    points(0, 0);
+    points(1, 0);
+    if (series == STORY || (paired && cpu_mask != HUMAN_PAIR)) {
+        mark_score();
     }
     light(0);
     SHOW_SPRITES;

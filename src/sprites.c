@@ -74,6 +74,33 @@ static void draw_player(uint8_t slot, const Player *p, uint8_t flip) {
         obj_x = scale[x];                                                                          \
         put_shadow();                                                                              \
     } while (0)
+/* Five vertical spans can overload a line only where ALL overlap.
+ * Dropping either player leaves 9 sprites, dropping one orb leaves 10.
+ * Ground shadows start at OAM Y=134, one line below the lowest player,
+ * and even the lowest ball ends at 132. Intersect half-open spans using
+ * the OAM coordinates we just wrote. Include sprites that are offscreen
+ * in X because the LCD still counts them. */
+static uint8_t room_for_trail(uint8_t y) {
+    uint8_t top = shadow_OAM[LEFT_PLAYER].y;
+    uint8_t bottom = top + 24;
+#define CLIP(start, height)                                                                        \
+    do {                                                                                           \
+        uint8_t t = (start);                                                                       \
+        if (t > top)                                                                               \
+            top = t;                                                                               \
+        if (t + (height) < bottom)                                                                 \
+            bottom = t + (height);                                                                 \
+        if (top >= bottom)                                                                         \
+            return 1;                                                                              \
+    } while (0)
+    CLIP(shadow_OAM[RIGHT_PLAYER].y, 24);
+    CLIP(shadow_OAM[LIVE_BALL].y, 16);
+    CLIP(shadow_OAM[FIRST_TRAIL].y, 16);
+    CLIP(y, 16);
+#undef CLIP
+    return 0;
+}
+
 void draw(void) {
     draw_player(LEFT_PLAYER, &left, 0);
     draw_player(RIGHT_PLAYER, &right, 1);
@@ -92,14 +119,7 @@ void draw(void) {
         } else {
             ORB(FIRST_TRAIL, ball.prev, ball.py, HYPER, BALL_PAL);
         }
-        /* Two players, the ball and one trail already cost 3 + 3 + 2 + 2 = 10 sprites on a
-         * line. To add the second trail, the ball must clear one player (12+8 pixels) or
-         * that trail (8+8). Hide it when unsure so no player can lose a limb. */
-        int16_t left_gap = (int16_t)scale[ball.y] - scale[left.y];
-        int16_t right_gap = (int16_t)scale[ball.y] - scale[right.y];
-        int16_t trail_gap = (int16_t)scale[ball.y] - scale[ball.oy];
-        if (left_gap >= 20 || left_gap <= -20 || right_gap >= 20 || right_gap <= -20 ||
-            trail_gap >= 16 || trail_gap <= -16) {
+        if (room_for_trail(scale[ball.oy] + 24)) {
             if (ball.radius == 16) {
                 ORB(SECOND_TRAIL, ball.older, ball.oy, FLASH, FLASH_PAL);
             } else {
