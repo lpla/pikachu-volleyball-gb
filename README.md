@@ -1,28 +1,31 @@
 # Pikachu Volleyball GB
 
-An unofficial port of [Pikachu Volleyball](https://gorisanson.github.io/pikachu-volleyball/en/)
-for Game Boy and Game Boy Color. Play a single match, take on five opponents
-in Story or connect two systems for a match.
+An unofficial port of the 1997 Windows game [Pikachu Volleyball](https://gorisanson.github.io/pikachu-volleyball/en/)
+for **Game Boy** and **Game Boy Color**.
 
-**[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
+**[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [itch.io](https://pacofonix.itch.io/pikachu-volleyball-gb) · [Controls](#play) · [Languages](#choose-a-language) · [Build](#build) · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
 
-The same 2 MiB ROM runs at normal CPU speed on both systems. It uses four
-shades on Game Boy and color palettes on Game Boy Color. The cartridge uses
-MBC5 and needs no save RAM or battery.
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/rally.png">
+  <img src="docs/images/rally.gif" alt="The same sunset rally on Game Boy in four shades of gray and on Game Boy Color in full color">
+</picture>
 
-## Choose a language
+- **1P CPU** brings back the original dives, smashes and sampled voices in a race to 15.
+- **[Story](#story)** takes you from sunrise to the moonlit final. Win five rounds in a row to lift the cup.
+- **[2P Link](#two-players)** lets two players face off over a link cable. Each player can choose a different language.
 
-On the title screen, choose **Options** below **Story**. From **1P CPU**,
-press **↑** and **A**, then **↑** again to reach **Language**.
-Press **→** once for Japanese or **←** once for Spanish. The order is
-English → 日本語 → 한국어 → 中文 (Traditional Chinese) → Español.
-Press **B** to return to the title. Your choice lasts until reset or power off.
+Open the same **2 MiB ROM** in a Game Boy or Game Boy Color emulator, or
+copy it to a compatible MBC5 flash cartridge. Both systems run at normal CPU
+speed. The game needs no save RAM or battery.
 
 ## Play
 
 Press **Start** to skip the intro, then **Start** again to play on the left
 against the computer. The first player to 15 points wins. Leave the title
 screen idle to watch a demo.
+
+**Try a spike from the left.** Jump with **A**, release it, then press **B**
+in the air. Hold **↓** and **→** together as you meet the ball.
 
 | Button | Action |
 | --- | --- |
@@ -55,6 +58,16 @@ Classic and Link play to **15 points**. Story plays to **3 points**
 per game. All three use the same settings. In Link, P1 supplies the
 first four and each player keeps their own language.
 
+### Choose a language
+
+![Title screens in English, Japanese, Korean, Traditional Chinese and Spanish](docs/images/titles.png)
+
+On the title screen, choose **Options** below **Story**. From **1P CPU**,
+press **↑** and **A**, then **↑** again to reach **Language**.
+Press **→** once for Japanese or **←** once for Spanish. The order is
+English → 日本語 → 한국어 → 繁體中文 → Español.
+Press **B** to return to the title. Your choice lasts until reset or power off.
+
 ### Choose the soundtrack
 
 **PCM** plays a sampled version of the original recording. For the
@@ -67,6 +80,8 @@ from the recording. The noise channel adds the cymbal attacks.
 Turn off Music to hear just the effects, or turn off both for silence.
 
 ### Story
+
+![The five rounds of Story at dawn, noon, sunset, dusk and night](docs/images/stages.png)
 
 Choose **STORY** on the title screen. Win five rounds from dawn to the
 moonlit final. The cup above the net shows your progress. Each game is
@@ -101,6 +116,10 @@ If `LINK LOST` appears, press **Select** on both systems and reconnect.
 
 ## Build
 
+The port uses C and SM83 assembly. The [engine guide](docs/engine.md)
+shows how the game fits a 432 × 304 court on a 160 × 144 screen while
+keeping the original coordinates for collisions and shot prediction.
+
 Install [GBDK-2020 4.5.0](https://github.com/gbdk-2020/gbdk-2020/releases/tag/4.5.0),
 GNU Make and Node.js 24. The converted graphics and audio are in [native/](native/).
 The build runs offline with no npm dependencies.
@@ -114,8 +133,7 @@ The finished ROM is `build/PikaVolley.gb`. The build also writes debugger
 symbols to `build/PikaVolley.sym`.
 
 With just a C11 compiler and Make, run `make rally` to follow a point in the
-terminal or `make unit` to try the [rules](tests/rules.c). See the
-[engine guide](docs/engine.md) for a tour of the code, asset conversion and tests.
+terminal or `make unit` to try the [rules](tests/rules.c).
 
 ## Credits
 
