@@ -7,7 +7,7 @@ for **Game Boy** and **Game Boy Color**.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/rally.png">
-  <img src="docs/images/rally.gif" alt="The same sunset rally on Game Boy in four shades of gray and on Game Boy Color in full color">
+  <img src="docs/images/rally.gif" alt="The same rally on the original beach in four shades of gray on Game Boy and in color on Game Boy Color">
 </picture>
 
 - **1P CPU** brings back the original dives, smashes and sampled voices in a race to 15.
