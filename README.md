@@ -3,7 +3,7 @@
 An unofficial port of the 1997 Windows game [Pikachu Volleyball](https://gorisanson.github.io/pikachu-volleyball/en/)
 for **Game Boy** and **Game Boy Color**.
 
-**[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [itch.io](https://pacofonix.itch.io/pikachu-volleyball-gb) · [Controls](#play) · [Languages](#choose-a-language) · [Build](#build) · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
+**[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [Play in your browser](https://pacofonix.itch.io/pikachu-volleyball-gb) · [Controls](#play) · [Languages](#choose-a-language) · [Build](#build) · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/rally.png">
@@ -13,6 +13,11 @@ for **Game Boy** and **Game Boy Color**.
 - **1P CPU** brings back the original dives, smashes and sampled voices in a race to 15.
 - **[Story](#story)** takes you from sunrise to the moonlit final. Win five rounds in a row to lift the cup.
 - **[2P Link](#two-players)** lets two players face off over a link cable. Each player can choose a different language.
+
+**In the browser**, press **Enter** for Start, use the arrows to move and aim,
+**Z** to jump and **X** to smash. **Shift** is Select. Click **?** for the
+controls or to restart in monochrome. On touchscreens, use the on-screen buttons.
+For 2P Link, download the ROM and connect two systems.
 
 Open the same **2 MiB ROM** in a Game Boy or Game Boy Color emulator, or
 copy it to a compatible MBC5 flash cartridge. Both systems run at normal CPU
@@ -130,7 +135,8 @@ make
 ```
 
 The finished ROM is `build/PikaVolley.gb`. The build also writes debugger
-symbols to `build/PikaVolley.sym`.
+symbols to `build/PikaVolley.sym`. To package the ROM for itch.io, see the
+[optional browser build](web/README.md).
 
 With just a C11 compiler and Make, run `make rally` to follow a point in the
 terminal or `make unit` to try the [rules](tests/rules.c).

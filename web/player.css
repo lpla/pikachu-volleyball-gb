@@ -1,0 +1,290 @@
+:root {
+  color-scheme: dark;
+  --ink: #0c112d;
+  --panel: #18224a;
+  --ice: #62e6ff;
+  --gold: #ffdf50;
+  --bar: clamp(44px, 10vh, 64px);
+  --pad: clamp(118px, min(40vw, 23vh), 190px);
+  background: var(--ink);
+  color: #f5f7ff;
+  font:
+    600 14px/1.35 system-ui,
+    sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+}
+main {
+  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  display: grid;
+  grid-template: 'lcd' minmax(0, 1fr) 'bar' var(--bar) / 100%;
+}
+#screen {
+  grid-area: lcd;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+canvas {
+  display: block;
+  outline: none;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+nav {
+  grid-area: bar;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(5px, 1.3vw, 18px);
+  background: var(--panel);
+  border-top: 1px solid #33417a;
+  /* Leave the lower right corner clear for the itch.io fullscreen button. */
+  padding: 0 43px 0 8px;
+  font-size: clamp(11px, 2.15vw, 15px);
+}
+button {
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 7px;
+  padding: 0 4px;
+  font: inherit;
+  cursor: pointer;
+  min-height: 38px;
+  white-space: nowrap;
+  touch-action: none;
+}
+button:focus-visible {
+  outline: 2px solid var(--ice);
+}
+button[disabled] {
+  opacity: 0.6;
+}
+kbd,
+.arrows {
+  color: var(--gold);
+  font:
+    700 1em/1.3 ui-monospace,
+    monospace;
+  letter-spacing: -0.05em;
+}
+kbd {
+  padding: 0.2em 0.35em;
+  border: 1px solid #5971a2;
+  border-radius: 4px;
+  background: var(--ink);
+}
+.utility {
+  color: var(--ice);
+  min-width: 32px;
+  font-size: 19px;
+}
+svg {
+  display: block;
+  margin: auto;
+}
+#sound:not(.on) #waves,
+#sound.on #silent,
+.touch,
+[hidden] {
+  display: none;
+}
+@media (hover: hover) {
+  button:hover {
+    color: var(--gold);
+    background: #33417a;
+  }
+}
+button.pressed,
+button.pressed kbd {
+  background: var(--gold);
+  color: var(--ink);
+}
+#status,
+#resume {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 1rem;
+  background: #0c112dde;
+  text-align: center;
+  white-space: normal;
+  color: var(--gold);
+  font-size: 19px;
+}
+#status[hidden],
+#resume[hidden] {
+  display: none;
+}
+dialog {
+  max-width: min(94vw, 390px);
+  max-height: 94vh;
+  padding: 16px 21px;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid #5971a2;
+  border-radius: 12px;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+dialog::backdrop {
+  background: #070d27ce;
+}
+h1 {
+  margin: 0;
+  font-size: 1.2rem;
+  color: var(--gold);
+}
+dl {
+  display: grid;
+  grid-template-columns: max-content auto;
+  gap: 0.35rem 1rem;
+}
+dt {
+  color: var(--ice);
+}
+dd {
+  margin: 0;
+}
+p {
+  font-weight: 400;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.row button {
+  border: 1px solid #5971a2;
+  padding: 0 0.7rem;
+}
+#close {
+  background: var(--gold);
+  color: var(--ink);
+}
+@media (max-width: 590px) {
+  .arrows {
+    display: none;
+  }
+  nav {
+    padding-right: 33px;
+    gap: 1px;
+  }
+}
+@media (pointer: coarse), (max-width: 480px) {
+  main {
+    grid-template:
+      'lcd lcd' minmax(0, 1fr) 'pad actions' calc(var(--pad) + 10px)
+      'bar bar' var(--bar) / 50% 50%;
+  }
+  .keys,
+  kbd {
+    display: none;
+  }
+  nav {
+    gap: 3vw;
+    font-size: 14px;
+  }
+  nav [data-key] {
+    background: #303e71;
+    padding: 0 11px;
+  }
+  #pad {
+    grid-area: pad;
+    display: grid;
+    grid-template: '. u .' 'l c r' '. d .' / 1fr 1fr 1fr;
+    grid-auto-rows: 1fr;
+    place-self: center;
+    width: var(--pad);
+    height: var(--pad);
+    touch-action: none;
+  }
+  #pad span,
+  #pad::before {
+    display: grid;
+    place-items: center;
+    background: #334678;
+    color: #b7dafa;
+    border-radius: 6px;
+    font-size: calc(var(--pad) / 8);
+  }
+  #pad::before {
+    content: '';
+    grid-area: c;
+    border-radius: 0;
+  }
+  #pad [data-bit='4'] {
+    grid-area: u;
+  }
+  #pad [data-bit='2'] {
+    grid-area: l;
+  }
+  #pad [data-bit='1'] {
+    grid-area: r;
+  }
+  #pad [data-bit='8'] {
+    grid-area: d;
+  }
+  #pad .pressed {
+    background: var(--ice);
+    color: var(--ink);
+  }
+  .actions {
+    grid-area: actions;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: calc(0.045 * var(--pad));
+  }
+  .actions button {
+    border-radius: 50%;
+    width: calc(0.45 * var(--pad));
+    height: calc(0.45 * var(--pad));
+    background: var(--gold);
+    box-shadow: 0 4px #b96a31;
+    color: var(--ink);
+    font-size: calc(0.17 * var(--pad));
+    font-weight: 800;
+  }
+  .actions button:first-child {
+    margin-top: calc(0.24 * var(--pad));
+  }
+  .actions button:last-child {
+    margin-bottom: calc(0.24 * var(--pad));
+  }
+  .actions button.pressed {
+    box-shadow: none;
+    transform: translateY(3px);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape),
+  (max-width: 480px) and (orientation: landscape) {
+  main {
+    --pad: min(22vw, 62vh, 188px);
+    grid-template:
+      'pad lcd actions' minmax(0, 1fr) 'bar bar bar' var(--bar)
+      / 24% minmax(0, 1fr) 24%;
+  }
+}

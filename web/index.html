@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Pikachu Volleyball GB</title>
+    <link rel="stylesheet" href="player.css" />
+    <script type="module" src="player.js"></script>
+  </head>
+  <body>
+    <main>
+      <div id="screen">
+        <canvas
+          width="160"
+          height="144"
+          tabindex="0"
+          aria-label="Pikachu Volleyball GB. Press Enter to start. Press H for controls."
+        ></canvas>
+      </div>
+      <div id="pad" class="touch" aria-label="Direction pad">
+        <span data-bit="4">▲</span>
+        <span data-bit="2">◀</span>
+        <span data-bit="1">▶</span>
+        <span data-bit="8">▼</span>
+      </div>
+      <div class="touch actions">
+        <button data-key="B" aria-label="B, smash or dive">B</button>
+        <button data-key="A" aria-label="A, jump">A</button>
+      </div>
+      <nav aria-label="Game controls">
+        <span class="keys arrows" aria-label="Move with arrow keys">← ↑ ↓ →</span>
+        <button class="keys" data-key="A"><kbd>Z</kbd> Jump</button>
+        <button class="keys" data-key="B"><kbd>X</kbd> Smash</button>
+        <button data-key="Select"><kbd>Shift</kbd> Select</button>
+        <button data-key="Start"><kbd>Enter</kbd> Start</button>
+        <button id="sound" class="utility" aria-label="Enable sound" title="Enable sound (M)">
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M3 9h4l5-4v14l-5-4H3Z" fill="currentColor" />
+            <path id="waves" d="M15 8q4 4 0 8M18 5q7 7 0 14" />
+            <path id="silent" d="m16 9 6 6m0-6-6 6" />
+          </svg>
+        </button>
+        <button
+          id="help"
+          class="utility"
+          aria-label="Controls and console"
+          title="Controls and console (H)"
+        >
+          ?
+        </button>
+      </nav>
+      <div id="status" role="status">Loading game…</div>
+      <button id="resume" hidden>▶ Resume</button>
+      <dialog aria-labelledby="heading">
+        <h1 id="heading">Controls</h1>
+        <dl>
+          <dt>← ↑ ↓ →</dt>
+          <dd>Move and aim</dd>
+          <dt>Z · A</dt>
+          <dd>Jump or confirm</dd>
+          <dt>X · B</dt>
+          <dd>Smash in the air or go back</dd>
+          <dt>← / → + B</dt>
+          <dd>Dive on the ground</dd>
+          <dt>Enter</dt>
+          <dd>Start or pause</dd>
+          <dt>Shift</dt>
+          <dd>Select · Leave while paused</dd>
+        </dl>
+        <p>
+          For a low smash, release A and press B in the air. Hold down and forward as you hit the
+          ball.
+        </p>
+        <p>2P Link needs the download and two linked systems.</p>
+        <div class="row">
+          <button id="switch"></button><button id="close" autofocus>Resume</button>
+        </div>
+      </dialog>
+    </main>
+  </body>
+</html>

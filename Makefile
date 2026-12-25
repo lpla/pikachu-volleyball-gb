@@ -22,6 +22,13 @@ all: build/PikaVolley.gb
 build:
 	mkdir -p build
 
+# The web build packages the same cartridge as the download.
+.PHONY: web web-check
+web: build/PikaVolley.gb
+	python3 web/build.py "$(SAMEBOY)" "$(WASI_SDK)"
+web-check: web
+	node tests/web.mjs
+
 # Optional source conversion. Only make assets writes native/.
 assets: | build
 	node tools/import.mjs "$(REF)" --update
