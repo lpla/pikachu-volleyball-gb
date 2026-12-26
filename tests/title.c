@@ -1,11 +1,12 @@
 /* Check the animated half of the title after real menu and match exits.
- * The tile map can be perfect while a layer loses the last bytes of
- * every tile on scanlines where a court sprite used to be. */
+ * Check the selected background page, sprite patterns and LCD deadlines
+ * separately. A correct VRAM dump alone cannot rule out tearing. */
 #include <sameboy/gb.h>
 #include "keys.h"
 #include "game.h"
 #include "front.h"
 #include "opening.h"
+#include "opening.inc"
 #include "cartridge.h"
 
 static GB_gameboy_t *gb;
@@ -15,9 +16,9 @@ static uint32_t rgb(GB_gameboy_t *g, uint8_t r, uint8_t v, uint8_t b) {
     return r | v << 8 | b << 16;
 }
 static Cartridge ram;
-static const uint8_t *rom, *vram, *io;
-static bool watching, ready, done;
-static unsigned visits, frames, flips, damaged, blocked, page, last_base;
+static const uint8_t *rom, *vram, *io, *oam;
+static bool watching, ready, done, burst_written;
+static unsigned visits, frames, flips, damaged, blocked, late, page, last_base;
 
 /* Read the ROM as a flat file. An address inside the switchable window
  * is relative to $4000, even when the CPU has since selected another bank. */
@@ -25,21 +26,23 @@ static const uint8_t *bank_address(unsigned bank, unsigned address) {
     assert(bank < 128 && address >= 0x4000 && address < 0x8000);
     return rom + bank * 0x4000 + (address - 0x4000);
 }
+static unsigned next_page(unsigned n) {
+    return n + 1 == OPENING_PAGES ? FIRST_MENU_PAGE : n + 1;
+}
+static const uint8_t *layer(unsigned n, unsigned index) {
+    const uint8_t *entry =
+        bank_address(LANGUAGE_BANK + *ram.language, (uintptr_t)UI_FRAMES + 9 * n + 3 * index);
+    return bank_address(entry[0], word_at(entry + 1));
+}
 static bool page_matches(unsigned base) {
-    static const unsigned counts[] = {25, 49, 52};
-    const uint8_t *layers =
-        bank_address(LANGUAGE_BANK + *ram.language, (uintptr_t)UI_FRAMES + 9 * page);
-    const uint8_t *actual = vram + base;
-    for (unsigned i = 0; i < 3; ++i, layers += 3) {
-        const uint8_t *list = bank_address(layers[0], word_at(layers + 1));
-        for (unsigned t = 0; t < counts[i]; ++t, actual += 16) {
-            const uint8_t *tile = bank_address(layers[0], word_at(list + 2 * t));
-            if (memcmp(actual, tile, 16)) {
-                return false;
-            }
-        }
-    }
-    return true;
+    /* At VBlank the LCD has just finished page n. If this refresh
+     * streamed the next burst below line 55, its patterns already
+     * belong to n+1. The background won't flip until the CPU wakes. */
+    unsigned burst = burst_written ? next_page(page) : page;
+    return (io[0x40] & 6) == 6 && !memcmp(oam, burst_oam, sizeof(burst_oam)) &&
+           !memcmp(vram + base, layer(page, 0), MOSAIC_TILES * 16) &&
+           !memcmp(vram + base + MOSAIC_TILES * 16, layer(page, 1), LOGO_TILES * 16) &&
+           !memcmp(vram + BURST_TILE * 16, layer(burst, 2), BURST_TILES * 16);
 }
 static void vblank(GB_gameboy_t *g, GB_vblank_type_t type) {
     (void)g;
@@ -52,12 +55,11 @@ static void vblank(GB_gameboy_t *g, GB_vblank_type_t type) {
     if (base != last_base) {
         ++flips;
         last_base = base;
-        if (++page == OPENING_PAGES) {
-            page = FIRST_MENU_PAGE;
-        }
+        page = next_page(page);
     }
     ++frames;
     damaged += !page_matches(base);
+    burst_written = false;
 }
 static bool observe(GB_gameboy_t *g, uint16_t address, uint8_t value) {
     if (address == PROBE_ADDRESS) {
@@ -68,6 +70,7 @@ static bool observe(GB_gameboy_t *g, uint16_t address, uint8_t value) {
         case TITLE_INTERACTIVE:
             ++visits;
             watching = true;
+            burst_written = false;
             page = FIRST_MENU_PAGE;
             last_base = 0x1000;
             break;
@@ -80,9 +83,22 @@ static bool observe(GB_gameboy_t *g, uint16_t address, uint8_t value) {
             break;
         }
     }
-    if (watching && address >= 0x8000 && address < 0xa000 && (io[0x40] & 128) &&
-        (GB_safe_read_memory(g, 0xff41) & 3) == 3) {
-        ++blocked;
+    if (watching && address >= 0x8000 && address < 0xa000 && (io[0x40] & 128)) {
+        const unsigned ly = io[0x44];
+        blocked += (GB_safe_read_memory(g, 0xff41) & 3) == 3;
+        if (address >= 0x8000 + BURST_TILE * 16 && address < 0x8800) {
+            burst_written = true;
+            late += ly < 56 || ly >= 144;
+        }
+        /* Both tile numbers and CGB colors must arrive before the first
+         * scanline of their row. The shared label goes in before row 8. */
+        if (ly < 144 && address >= 0x9900 && address < 0x9a00) {
+            late += ly >= ((address - 0x9800) / 32) * 8;
+        }
+        if (ly < 144 && address >= 0x8000 + TITLE_ACTIVE_TILE * 16 &&
+            address < 0x8000 + TITLE_ARROW_TILE * 16) {
+            late += ly >= 64;
+        }
     }
     return true;
 }
@@ -123,6 +139,7 @@ int main(int argc, char **argv) {
     ram = inspect_cartridge(argv[2], GB_get_direct_access(gb, GB_DIRECT_ACCESS_RAM, NULL, NULL));
     rom = GB_get_direct_access(gb, GB_DIRECT_ACCESS_ROM, NULL, NULL);
     vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
+    oam = GB_get_direct_access(gb, GB_DIRECT_ACCESS_OAM, NULL, NULL);
     io = GB_get_direct_access(gb, GB_DIRECT_ACCESS_IO, NULL, NULL);
     GB_set_write_memory_callback(gb, observe);
     GB_set_vblank_callback(gb, vblank);
@@ -203,10 +220,15 @@ int main(int argc, char **argv) {
             }
         }
     }
-    wait_frames(350);
-    printf("%s visits=%u title frames=%u page flips=%u damaged=%u blocked=%u\n", argv[4], visits,
-           frames, flips, damaged, blocked);
+    /* Keep the display active long enough to cross the 360-page wrap.
+     * Alternate the selection to reset the attract-mode countdown. */
+    for (unsigned i = 0; i < 10; ++i) {
+        wait_frames(105);
+        tap(i & 1 ? KEY_UP : KEY_DOWN);
+    }
+    printf("%s visits=%u title frames=%u page flips=%u damaged=%u blocked=%u late=%u\n", argv[4],
+           visits, frames, flips, damaged, blocked, late);
     GB_free(gb);
     GB_dealloc(gb);
-    return visits != returns + 1 || flips < 500 || damaged || blocked;
+    return visits != returns + 1 || flips < 500 || damaged || blocked || late;
 }

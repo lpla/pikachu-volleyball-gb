@@ -31,7 +31,7 @@ static uint8_t displayed_wave, displayed_cloud, footer_on, visible_banner;
  * too, so the timer can keep streaming audio. Call with IME on.
  */
 // clang-format off
-static void write_pairs(uint8_t *dest, const uint8_t *source, uint8_t pairs) __sdcccall(0) __naked {
+void write_pairs(uint8_t *dest, const uint8_t *source, uint8_t pairs) __sdcccall(0) __naked {
     (void)dest;
     (void)source;
     (void)pairs;

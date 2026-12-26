@@ -4,7 +4,11 @@
 /* tools/opening.mjs packs the four 8 x 2 labels at the end of the
  * shared VRAM page, immediately after the two 1 x 2 arrows. */
 enum { PLAY_SOLO, PLAY_LINK, PLAY_STORY, SETTINGS, TITLE_ROWS };
-enum { TITLE_LABEL_TILE = 256 - TITLE_ROWS * 16, TITLE_ARROW_TILE = TITLE_LABEL_TILE - 4 };
+enum {
+    TITLE_LABEL_TILE = 256 - TITLE_ROWS * 16,
+    TITLE_ARROW_TILE = TITLE_LABEL_TILE - 4,
+    TITLE_ACTIVE_TILE = TITLE_ARROW_TILE - 16
+};
 
 #ifdef __SDCC
 #include <gb/gb.h>
@@ -19,13 +23,14 @@ void return_to_title(void) BANKED;
 void fade_select(uint8_t mask) BANKED;
 #endif
 
-/* Upload the first page with the LCD off. Stream later pages into the hidden half and flip
- * LCDC bit 4 on the following refresh. */
-enum { LOAD_INITIAL, LOAD_9000, LOAD_8000 };
-enum { FIRST_MENU_PAGE = 72, OPENING_PAGES = 432, DYNAMIC_TILES = 126 };
+/* Both LCDC addressing modes share the labels at $8800. Objects always
+ * use $8000 and 8×16 pairs must start on an even tile, leaving ID 77 free. */
+enum { FIRST_MENU_PAGE = 72, OPENING_PAGES = 432 };
+enum { MOSAIC_TILES = 25, LOGO_TILES = 52, BACKDROP_TILES = MOSAIC_TILES + LOGO_TILES };
+enum { BURST_TILE = 78, BURST_TILES = 50 };
 #ifdef __SDCC
 void prepare_page(uint16_t page);
-void upload_page(uint8_t destination);
+void finish_page(void);
 #endif
 
 #endif

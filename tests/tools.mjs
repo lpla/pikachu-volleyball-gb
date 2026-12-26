@@ -48,15 +48,59 @@ function checkStamp(base) {
     }
 }
 
-// The star uses indices 0 and 1, the scrolling backdrop uses 2 and 3.
+// Rebuild the pulse from the 25 actual 8×16 objects. Check fetches
+// even on transparent rows, since they still shorten HBlank.
+const opening = readFileSync('native/opening.inc', 'utf8');
+function table(name) {
+  const block = opening.match(new RegExp(name + '\\[\\d+\\]=\\{([^}]*)\\}'))[1];
+  return block.match(/\d+/g).map(Number);
+}
+const objects = table('burst_oam');
+assert.equal(objects.length, 25 * 4);
+const fetches = new Uint8Array(144);
+const positions = [];
+for (let i = 0; i < objects.length; i += 4) {
+  const [y, x, id, flags] = objects.slice(i, i + 4);
+  assert.equal(id, 78 + i / 2);
+  assert.equal(flags, 0);
+  assert(x >= 8 && x <= 56 && y <= 56);
+  for (let row = Math.max(0, y - 16); row < y; row++) assert(++fetches[row] <= 7);
+  positions.push([x - 8, y - 16]);
+}
+function burst(page) {
+  const tiles = page.subarray(77 * 16);
+  const image = board(56, 56);
+  for (const [i, [x, y]] of positions.entries()) {
+    for (let j = 0; j < 16; ++j)
+      for (let k = 0; k < 8; ++k) {
+        const c = pixel(tiles, 1, k, i * 16 + j);
+        if (y + j < 0) assert.equal(c, 0);
+        else image[y + j][x + k] = c;
+      }
+  }
+  return image;
+}
+
+// The logo and bare background must use exactly the same three inks
+// at every brightness. Only ink zero belongs to the logo.
+for (const [name, stride] of [
+  ['front_ramp', 32],
+  ['intro_ramp', 16],
+]) {
+  const ramp = table(name);
+  for (let i = 0; i < ramp.length; i += stride)
+    assert.deepEqual(ramp.slice(i + 1, i + 4), ramp.slice(i + 9, i + 12));
+}
+const inks = pal('a9ae1c 289432 123c1a');
+assert.deepEqual(table('front_ramp').slice(16 * 32 + 1, 16 * 32 + 4), inks);
+
 // Compare row and column extents to Japanese even during the initial zoom.
 // Text and interior gaps are free to differ between languages.
-function outline(page) {
-  const layer = page.subarray(25 * 16);
+function outline(image) {
   const edges = new Uint8Array(4 * 56);
   for (let y = 0; y < 56; y++)
     for (let x = 0; x < 56; x++) {
-      if (pixel(layer, 7, x, y) > 1) continue;
+      if (image[y][x] !== 1 && image[y][x] !== 2) continue;
       if (!edges[y]) edges[y] = x + 1;
       edges[56 + y] = x + 1;
       if (!edges[112 + x]) edges[112 + x] = y + 1;
@@ -64,11 +108,10 @@ function outline(page) {
     }
   return edges;
 }
-// The slogan is ink 0 on the red star. Fit the vertical centre of
+// The slogan is ink 1 on the red star. Fit the vertical centre of
 // the ink against x. Horizontal translations would pass the outline
 // test but have a slope close to zero. Screen y increases downwards.
-function sloganSlope(page) {
-  const layer = page.subarray(25 * 16);
+function sloganSlope(image) {
   let n = 0,
     sx = 0,
     sy = 0,
@@ -76,7 +119,7 @@ function sloganSlope(page) {
     sxy = 0;
   for (let x = 0; x < 56; ++x) {
     for (let y = 0; y < 56; ++y) {
-      if (pixel(layer, 7, x, y) !== 0) continue;
+      if (image[y][x] !== 1) continue;
       n++;
       sx += x;
       sy += y;
@@ -87,7 +130,9 @@ function sloganSlope(page) {
   return (n * sxy - sx * sy) / (n * sxx - sx * sx);
 }
 const jp = languages.findIndex((lang) => lang.code === 'ja');
-const expected = Array.from({ length: TITLE_PAGES }, (_, f) => outline(readPage(title, jp, f)));
+const expected = Array.from({ length: TITLE_PAGES }, (_, f) =>
+  outline(burst(readPage(title, jp, f))),
+);
 const logos = new Set();
 for (const [id, lang] of languages.entries()) {
   const base = id * BANK_BYTES;
@@ -123,16 +168,28 @@ for (const [id, lang] of languages.entries()) {
   }
   for (let f = 0; f < TITLE_PAGES; f++) {
     const page = readPage(title, id, f);
-    assert.equal(page.length, 126 * 16);
-    // Each high bit must be set in the 5×5 mosaic. A low bit on its own
-    // uses ink 1, which changes color or disappears under the red star.
-    for (let i = 1; i < 25 * 16; i += 2) assert.equal(page[i], 0xff);
-    assert.deepEqual(outline(page), expected[f], lang.code + ' star at frame ' + f);
+    assert.equal(page.length, 127 * 16);
+    const logo = page.subarray(25 * 16, 77 * 16);
+    if (f > 30) {
+      // The 40×40 mosaic may scroll but cannot lose its light pixels.
+      const counts = [0, 0, 0, 0];
+      for (let y = 0; y < 40; ++y) for (let x = 0; x < 40; ++x) ++counts[pixel(page, 5, x, y)];
+      assert.deepEqual(counts, [0, 383, 942, 275]);
+      // Only lettering (0) or shadow (3) can obscure a scrolling pixel.
+      for (let y = 0; y < 32; y++)
+        for (let x = 0; x < 104; x++) {
+          const ink = pixel(logo, 13, x, y);
+          if (ink === 1 || ink === 2)
+            assert.equal(ink, pixel(page, 5, (x + 56) % 40, (y + 32) % 40));
+        }
+    }
+    const image = burst(page);
+    assert.deepEqual(outline(image), expected[f], lang.code + ' star at frame ' + f);
     if (f >= 72 && f < 81) {
-      const slope = sloganSlope(page);
+      const slope = sloganSlope(image);
       assert(slope < -0.3 && slope > -0.7, lang.code + ' slogan slope ' + slope);
     }
-    if (f === 72) logos.add(page.subarray(74 * 16).toString('base64'));
+    if (f === 72) logos.add(logo.toString('base64'));
   }
 }
 assert.equal(logos.size, languages.length);

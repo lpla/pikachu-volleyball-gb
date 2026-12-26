@@ -7,6 +7,7 @@
 #include <string.h>
 #include "front.h"
 #include "language.h"
+#include "video.h"
 
 uint8_t language = 0;
 void change_language(uint8_t forward) {
@@ -37,112 +38,152 @@ void load_labels(uint8_t show_menu) {
     SWITCH_ROM(previous);
 }
 
-/* Each row has sixteen reserved patterns, followed on screen by
- * a common arrow at either end. Move the old and new rows in 32
- * HBlanks before scanline 64. No animation upload runs on that refresh. */
-void choice_tiles(uint8_t row, uint8_t selected) {
-    uint8_t previous = CURRENT_BANK;
-    SWITCH_ROM(UI_BANK);
-    uint8_t tile = TITLE_LABEL_TILE + 16 * row;
-    const uint8_t *src =
-        selected ? UI_SELECTED + ((uint16_t)row << 8) : UI_COMMON + (uint16_t)(tile - 128) * 16;
-    if (LCDC_REG & LCDCF_ON) {
-        __critical {
-            hblank_copy_destination = (uint8_t *)(0x8000u + (uint16_t)tile * 16);
-            hblank_copy_vram(src, 16);
-        }
-    } else {
-        set_bkg_data(tile, 16, src);
-    }
-    for (uint8_t i = 0; i < 2; ++i) {
-        uint8_t y = 8 + row * 2 + i;
-        const uint8_t *edge = UI_MENU + y * 20 + 5;
-        __critical {
-            set_bkg_tile_xy(5, y, selected ? TITLE_ARROW_TILE + i * 2 : edge[0]);
-            set_bkg_tile_xy(14, y, selected ? TITLE_ARROW_TILE + 1 + i * 2 : edge[9]);
-        }
-    }
-    SWITCH_ROM(previous);
-}
-
-/* One refresh assembles the three layers in WRAM. A later refresh streams
- * them to hidden VRAM. Doing both in one refresh would overrun VBlank.
- * The match never calls this decoder. */
-static uint8_t patterns[DYNAMIC_TILES * 16];
-static uint8_t *out;
-static const uint8_t *list;
-
+/* A cursor move has to beat scanline 64. The title sprites shorten
+ * HBlank on the preceding lines, ruling out the full-tile stack copier.
+ * Copy eight bytes per HBlank instead. The stores and pointer increments
+ * take 156 T-cycles through the last store. Even seven sprites at 11 dots
+ * each leave 204 - 77 + 80 = 207 dots before the next pixel transfer.
+ * As with GBDK's copier, only the HBlank interrupt can wake HALT and IME
+ * stays off. The destination is eight-byte aligned for INC E. */
 // clang-format off
-static void gather(uint8_t count) __naked {
-    (void)count;
+static void copy_label(uint8_t *dest, const uint8_t *source) __sdcccall(0) __naked {
+    (void)dest;
+    (void)source;
     __asm
-        ; SDCC passes the number of patterns in A. BC walks the list of
-        ; little-endian addresses. HL appends tiles to the page in WRAM.
-        ld hl,#_list
-        ld c,(hl)
-        inc hl
-        ld b,(hl)
-        ld hl,#_out
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        ld l,e
-        ld h,d
-gather_tile:
-        push af
-        ld a,(bc)
-        inc bc
+        push bc
+        ldhl sp,#4
+        ld a,(hl+)
         ld e,a
-        ld a,(bc)
-        inc bc
+        ld a,(hl+)
         ld d,a
-        ; Every source tile is 16-byte aligned. Incrementing just E is
-        ; safe even for the tile at $7ff0. DE is replaced at the next tile.
-        .rept 15
-            ld a,(de)
-            ld (hl+),a
+        ld a,(hl+)
+        ld h,(hl)
+        ld l,a
+        ld b,#32
+label_half:
+        xor a
+        ldh (_IF_REG),a
+        halt
+        nop
+        .rept 7
+            ld a,(hl+)
+            ld (de),a
             inc e
         .endm
-        ld a,(de)
-        ld (hl+),a
-        pop af
-        dec a
-        jr nz,gather_tile
-        ld a,l
-        ld (_out),a
-        ld a,h
-        ld (_out+1),a
+        ld a,(hl+)
+        ld (de),a
+        inc de
+        dec b
+        jr nz,label_half
+        pop bc
         ret
     __endasm;
 }
 // clang-format on
 
-/* A descriptor holds the bank number followed by a 16-bit list address.
- * Copy all nine bytes before switching out the language bank. */
-void prepare_page(uint16_t page) {
-    static const uint8_t counts[] = {25, 49, 52};
-    uint8_t descriptors[9];
+/* Four quiet labels stay resident. The selected label has one shared
+ * slot, flanked by the same two arrow tiles in each row. */
+void choice_tiles(uint8_t row, uint8_t selected) {
     uint8_t previous = CURRENT_BANK;
     SWITCH_ROM(UI_BANK);
-    memcpy(descriptors, UI_FRAMES + page * 9u, sizeof(descriptors));
-    out = patterns;
-    for (uint8_t i = 0; i < 3; ++i) {
-        const uint8_t *entry = descriptors + i * 3;
-        SWITCH_ROM(entry[0]);
-        list = (const uint8_t *)((uint16_t)entry[1] | (uint16_t)entry[2] << 8);
-        gather(counts[i]);
+    uint8_t y = 8 + row * 2;
+    if (selected) {
+        const uint8_t *src = UI_SELECTED + ((uint16_t)row << 8);
+        if (LCDC_REG & LCDCF_ON) {
+            __critical {
+                uint8_t saved = IE_REG;
+                IE_REG = LCD_IFLAG;
+                STAT_REG = STATF_MODE00;
+                copy_label((uint8_t *)(0x8000u + TITLE_ACTIVE_TILE * 16u), src);
+                STAT_REG = 0;
+                IF_REG = 0;
+                IE_REG = saved;
+            }
+        } else {
+            set_bkg_data(TITLE_ACTIVE_TILE, 16, src);
+        }
+    }
+    for (uint8_t i = 0; i < 2; ++i) {
+        const uint8_t *map = selected ? UI_ACTIVE_MAP + 10 * i : UI_MENU + (y + i) * 20 + 5;
+        write_pairs((uint8_t *)(0x9805u + (uint16_t)(y + i) * 32u), map, 5);
     }
     SWITCH_ROM(previous);
 }
 
-void upload_page(uint8_t destination) {
-    if (destination == LOAD_INITIAL) {
-        set_bkg_data(0, DYNAMIC_TILES, patterns);
+/* Read all three descriptors while the language bank is mapped. The
+ * converter stores each layer in LCD order so we can stream from ROM. */
+typedef struct {
+    uint8_t bank;
+    const uint8_t *pixels;
+} Layer;
+static struct {
+    Layer mosaic, logo, burst;
+} picture;
+static uint8_t *hidden;
+
+/* The burst occupies lines 0..55. Sprite fetches steal time from HBlank,
+ * so wait for the first sprite-free line. Sleep with IME off so the court
+ * scroll handler never runs. Neither title transfer starts during audio. */
+static void wait_for_burst(void) {
+    uint8_t saved = IE_REG;
+    IE_REG = LCD_IFLAG;
+    LYC_REG = 56;
+    STAT_REG = STATF_LYC;
+    IF_REG = 0;
+    // clang-format off
+    __asm
+        halt
+        nop
+    __endasm;
+    // clang-format on
+    STAT_REG = 0;
+    IF_REG = 0;
+    IE_REG = saved;
+}
+
+/* Split the 25-tile mosaic between the two refreshes. The first loads
+ * 52 + 12 tiles into the hidden page. The second loads the remaining
+ * 13 there, then replaces the 50 sprite tiles below the scan beam. */
+enum { FIRST_PART = 12 };
+void prepare_page(uint16_t page) {
+    uint8_t previous = CURRENT_BANK;
+    SWITCH_ROM(UI_BANK);
+    memcpy(&picture, UI_FRAMES + page * sizeof(picture), sizeof(picture));
+    if (!(LCDC_REG & LCDCF_ON)) {
+        SWITCH_ROM(picture.mosaic.bank);
+        set_bkg_data(0, MOSAIC_TILES, picture.mosaic.pixels);
+        SWITCH_ROM(picture.logo.bank);
+        set_bkg_data(MOSAIC_TILES, LOGO_TILES, picture.logo.pixels);
     } else {
-        /* Interrupts stay masked, so front_frame waits for sound to finish first. */
+        hidden = (uint8_t *)((LCDC_REG & LCDCF_BG8000) ? 0x9000 : 0x8000);
         __critical {
-            hblank_copy_destination = (uint8_t *)(destination == LOAD_9000 ? 0x9000 : 0x8000);
-            hblank_copy_vram(patterns, DYNAMIC_TILES);
+            wait_for_burst();
+            SWITCH_ROM(picture.logo.bank);
+            hblank_copy_destination = hidden + MOSAIC_TILES * 16;
+            hblank_copy_vram(picture.logo.pixels, LOGO_TILES);
+            SWITCH_ROM(picture.mosaic.bank);
+            hblank_copy_destination = hidden;
+            hblank_copy_vram(picture.mosaic.pixels, FIRST_PART);
         }
     }
+    SWITCH_ROM(previous);
+}
+
+void finish_page(void) {
+    uint8_t previous = CURRENT_BANK;
+    if (!(LCDC_REG & LCDCF_ON)) {
+        SWITCH_ROM(picture.burst.bank);
+        set_sprite_data(BURST_TILE, BURST_TILES, picture.burst.pixels);
+    } else {
+        __critical {
+            wait_for_burst();
+            SWITCH_ROM(picture.mosaic.bank);
+            hblank_copy_destination = hidden + FIRST_PART * 16;
+            hblank_copy_vram(picture.mosaic.pixels + FIRST_PART * 16, MOSAIC_TILES - FIRST_PART);
+            SWITCH_ROM(picture.burst.bank);
+            hblank_copy_destination = (uint8_t *)(0x8000u + BURST_TILE * 16);
+            hblank_copy_vram(picture.burst.pixels, BURST_TILES);
+        }
+    }
+    SWITCH_ROM(previous);
 }

@@ -31,12 +31,8 @@ export function opening(reduce, { data }, lang) {
   for (let y = 0; y < 18; y++)
     for (let x = 0; x < 20; x++) {
       order[y][x] = (x % 5) + (y % 5) * 5;
-      if (x < 7 && y < 7) {
-        order[y][x] = 25 + y * 7 + x;
-        colors[y][x] = 1;
-      }
       if (x >= 7 && y >= 4 && y < 8) {
-        order[y][x] = 74 + (y - 4) * 13 + x - 7;
+        order[y][x] = 25 + (y - 4) * 13 + x - 7;
         colors[y][x] = 2;
       }
     }
@@ -167,12 +163,19 @@ export function opening(reduce, { data }, lang) {
     return line;
   };
   // The 128 shared patterns occupy $8800..$8fff. Reserve the last
-  // 64 for the four 8 x 2 labels and four more for the shared arrows.
+  // 64 for the quiet labels, four for the arrows and 16 for the single
+  // active label. Moving the cursor never overwrites a quiet label.
   const fixed = 128 - 4 - 16 * choices.length;
-  if (tileset.tiles.length > fixed)
+  const active = fixed - 16;
+  if (tileset.tiles.length > active)
     throw Error(lang.code + ' title text tiles ' + tileset.tiles.length);
   const common = tileset.tiles;
   while (common.length < fixed) common.push(Array(16).fill(0));
+  assets.activeMap = [0, 1].map((row) => [
+    128 + fixed + row * 2,
+    ...Array.from({ length: 8 }, (_, col) => 128 + active + row * 8 + col),
+    129 + fixed + row * 2,
+  ]);
   const edges = menuBtn(0, true);
   for (const y of [0, 8]) {
     common.push(tile(edges, 0, y), tile(edges, 72, y));
@@ -192,13 +195,14 @@ export function opening(reduce, { data }, lang) {
   assets.common = common;
   assets.menu = order;
   data('front_attr', colors);
-  // The mosaic still shows through the burst and wordmark. Share
-  // both background colors across the three palettes, including fades.
-  const mosaic = '309b38 123c1a';
+  // The logo needs only one extra ink. The burst needs two, so put it
+  // on sprites. Keep its palette in the unused second slot of both ramps.
+  // Sprite ink zero is transparent, then come lettering, red and shadow.
+  const mosaic = 'a9ae1c 289432 123c1a';
   const palettes = pal(
-    `fafd71 a9ae1c ${mosaic}
-     fff738 f12615 ${mosaic}
-     ffed16 a9ae1c ${mosaic}
+    `fafd71 ${mosaic}
+     000000 fff738 f12615 123c1a
+     ffed16 ${mosaic}
      fbf8e6 8dd6a3 2c6340 0b201f
      20eeed 79ffb1 023131 113c25
      fffee4 ffc755 3a6545 0d2f27
@@ -215,22 +219,17 @@ export function opening(reduce, { data }, lang) {
     Array.from({ length: 17 }, (_, i) => fade(menuColors, i)),
     'uint16_t',
   );
+  // The text and the red burst appear first. The three mosaic inks
+  // fade in 30 steps later, including the matching shadow on the burst.
+  const backgroundInks = new Set([1, 2, 3, 7, 9, 10, 11]);
   data(
     'intro_ramp',
     Array.from({ length: 56 }, (_, i) =>
-      palettes
-        .slice(0, 16)
-        .map(
-          (c, k) =>
-            fade(
-              [c],
-              Math.min(
-                16,
-                (Math.max(0, i - (k < 12 && (k % 4 >= 2 || k === 1 || k === 9) ? 30 : 0)) * 16) /
-                  25,
-              ),
-            )[0],
-        ),
+      palettes.slice(0, 16).map((color, ink) => {
+        const start = backgroundInks.has(ink) ? 30 : 0;
+        const level = Math.min(16, (Math.max(0, i - start) * 16) / 25);
+        return fade([color], level)[0];
+      }),
     ),
     'uint16_t',
   );
@@ -273,41 +272,62 @@ export function opening(reduce, { data }, lang) {
       }
     copy(a, style === 'emblem' ? art : art.map((r) => r.map((c) => (c === 1 ? 3 : c))), x0, y0, 4);
   }
+  // The pulse changes pixels but never moves these 8×16 objects. Start
+  // the four tall columns eight pixels above the LCD so all fetches end
+  // before scanline 56. This leaves 88 full HBlanks to stream new tiles.
+  const burst = [];
+  for (let x = 0; x < 56; x += 8) {
+    const top = x >= 16 && x < 48 ? -8 : 8;
+    for (let y = top; y < 56; y += 16) burst.push([x, y]);
+  }
+  data(
+    'burst_oam',
+    burst.map(([x, y], i) => [y + 16, x + 8, 78 + 2 * i, 0]),
+  );
+  function burstTiles(image) {
+    const bytes = [];
+    // The converter uses 4 for transparency. Hardware uses 0.
+    const ink = [1, 2, null, 3, 0];
+    if (image.some((row) => row.includes(2))) throw Error('Unexpected burst ink');
+    const remaining = image.map((row) => row.map((c) => ink[c]));
+    for (const [x, y] of burst) {
+      for (const top of [y, y + 8]) {
+        if (top < 0) bytes.push(...Array(16).fill(0));
+        else {
+          bytes.push(...tile(remaining, x, top));
+          rect(remaining, x, top, 8, 8, 0);
+        }
+      }
+    }
+    if (remaining.some((row) => row.some(Boolean))) throw Error('Clipped title burst');
+    return Buffer.from(bytes);
+  }
+  function backgroundTiles(layer) {
+    const bytes = [];
+    for (let y = 0; y < layer.length; y += 8)
+      for (let x = 0; x < layer[0].length; x += 8) bytes.push(...tile(layer, x, y));
+    return Buffer.from(bytes);
+  }
   for (let f = 0; f < TITLE_PAGES; f++) {
     const d = Math.round(((f + 1) * 7) / 9) % 40;
     const section = (x, y, w, h) =>
       board(w, h).map((r, j) =>
-        r.map((empty, i) => {
-          if (f <= 30) return 3;
-          const v = green[(y + j + d) % 40][(x + i + d) % 40];
-          // Ink 1 belongs to the red burst in one palette. Keep the entire
-          // moving pattern in inks 2 and 3 so it never changes at a tile edge.
-          return v === 1 ? 2 : v;
-        }),
+        r.map((_, i) => (f <= 30 ? 3 : green[(y + j + d) % 40][(x + i + d) % 40])),
       );
-    // A 5×5 mosaic, a 7×7 burst and a 13×4 title take 126 tiles. Both pages use the same
-    // map indices.
-    const a = section(0, 0, 40, 40),
-      b = section(0, 0, 56, 56),
-      c = section(56, 32, 104, 32);
+    const backdrop = section(0, 0, 40, 40);
+    const star = board(56, 56, 4);
+    const logo = section(56, 32, 104, 32);
     const w = Math.round(((f < 30 ? f : pulse[(f + 1) % 9]) * 56) / 30);
-    if (w) stamp(b, source + 'fight', w, w, 28 - (w >> 1), 28 - (w >> 1), 'emblem');
+    if (w) stamp(star, source + 'fight', w, w, 28 - (w >> 1), 28 - (w >> 1), 'emblem');
     if (f > 30) {
       let t = f <= 44 ? Math.round(((195 - 15 * (f - 30)) * 10) / 27) : 0;
       let u =
         f <= 44 || f > 71
           ? 102
           : Math.round(((f <= 55 ? 200 - (f - 44) * 15 : 40 + (f - 55) * 15) * 10) / 27);
-      stamp(c, source + 'pikachu_volleyball', u, 30, t, 1, 'logotype');
+      stamp(logo, source + 'pikachu_volleyball', u, 30, t, 1, 'logotype');
     }
-    pages.push(
-      [a, b, c].map((layer) => {
-        const bytes = [];
-        for (let y = 0; y < layer.length; y += 8)
-          for (let x = 0; x < layer[0].length; x += 8) bytes.push(...tile(layer, x, y));
-        return Buffer.from(bytes);
-      }),
-    );
+    pages.push([backgroundTiles(backdrop), backgroundTiles(logo), burstTiles(star)]);
   }
   return { assets, pages };
 }

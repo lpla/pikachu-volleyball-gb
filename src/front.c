@@ -43,10 +43,15 @@ static void shade(uint8_t level, uint8_t logo) {
         } else if (screen == FADE && from_link) {
             fade_colors(BG_INDEX, 28, settings_ramp + (uint16_t)level * 28);
         } else {
-            fade_colors(BG_INDEX, 32, front_ramp + ((uint16_t)level << 5));
+            const uint16_t *palette = front_ramp + ((uint16_t)level << 5);
+            fade_colors(OBJ_INDEX, 4, palette + 4);
+            fade_colors(BG_INDEX, 32, palette);
         }
     } else {
-        BGP_REG = dmg_fade[level];
+        uint8_t grey = dmg_fade[level];
+        BGP_REG = grey;
+        /* Move the two lightest shades up one slot for transparent OBJ ink 0. */
+        OBP0_REG = 0xc0 | (grey << 2);
     }
 }
 static void reset_display(void) {
@@ -54,9 +59,9 @@ static void reset_display(void) {
     LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
     sky(0);
     hide_sprites_range(0, 40);
-    /* Turning objects off hides them, but the CGB still fetches them. Stale
-     * court sprites shorten HBlank enough to lose bytes from the next title
-     * tile. DMA is off here. Clear hardware OAM while the LCD is stopped. */
+    /* A stale court sprite below the burst would shorten a transfer
+     * HBlank. DMA is off, so clear all 40 hardware slots with the LCD
+     * stopped before installing the 25 title objects. */
     memset((void *)_OAMRAM, 0, 40u * 4u);
     brightness = 255;
     BGP_REG = 0xe4;
@@ -91,19 +96,19 @@ void boot_screen(void) BANKED {
     DISPLAY_ON;
     probe = STUDIO_VISIBLE;
 }
-/* The four rows share the same red end caps. The selected label and
- * the quiet label occupy the same 16 tiles in the shared VRAM page. */
+/* Update both rows of the label and their color attributes before
+ * the LCD reaches the new selection. The first menu row starts at 64. */
 static void draw_choice(uint8_t row, uint8_t selected) {
     static const uint8_t active[] = {6, 6, 6, 6, 6, 6, 6, 6, 6, 6};
     choice_tiles(row, selected);
     if (_cpu == CGB_TYPE) {
         uint8_t y = 8 + row * 2;
+        VBK_REG = 1;
         for (uint8_t i = 0; i < 2; ++i) {
             const uint8_t *colors = selected ? active : front_attr + (y + i) * 20 + 5;
-            __critical {
-                set_bkg_attributes(5, y + i, 10, 1, colors);
-            }
+            write_pairs((uint8_t *)(0x9805u + (uint16_t)(y + i) * 32u), colors, 5);
         }
+        VBK_REG = 0;
     }
 }
 
@@ -117,7 +122,11 @@ static void show_title(uint8_t skip) {
     page = skip ? FIRST_MENU_PAGE : 0;
     load_labels(skip);
     prepare_page(page);
-    upload_page(LOAD_INITIAL);
+    finish_page();
+    /* The 25 objects stay put until the next screen. Only their pixels
+     * change. DMA stays off, as it does for the other menu screens. */
+    memcpy((void *)_OAMRAM, burst_oam, sizeof(burst_oam));
+    LCDC_REG |= LCDCF_OBJ16 | LCDCF_OBJON;
     if (_cpu == CGB_TYPE) {
         set_bkg_attributes(0, 0, 20, 18, skip ? front_attr : opening_attr);
     }
@@ -161,7 +170,9 @@ static void present_page(void) {
         pending_page = 0;
         if (screen == OPENING && page <= 55) {
             if (_cpu == CGB_TYPE) {
-                fade_colors(BG_INDEX, 16, intro_ramp + (page << 4));
+                const uint16_t *palette = intro_ramp + (page << 4);
+                fade_colors(OBJ_INDEX, 4, palette + 4);
+                fade_colors(BG_INDEX, 16, palette);
             } else if (page <= 25) {
                 shade((page * 16u) / 25u, 0);
             }
@@ -181,9 +192,15 @@ void front_frame(void) BANKED {
             const uint8_t next = edge & J_DOWN ? (choice == SETTINGS ? PLAY_SOLO : choice + 1)
                                                : (choice ? choice - 1 : SETTINGS);
             idle = 0;
-            draw_choice(choice, 0);
+            /* The LCD reaches the top row first, even when wrapping. */
+            if (choice < next) {
+                draw_choice(choice, 0);
+                draw_choice(next, 1);
+            } else {
+                draw_choice(next, 1);
+                draw_choice(choice, 0);
+            }
             choice = next;
-            draw_choice(choice, 1);
             if (effects) {
                 sample(S_PI);
             }
@@ -203,10 +220,19 @@ void front_frame(void) BANKED {
             return;
         }
     }
+    /* Both animation transfers sleep until LY=56. Allow time to look
+     * up the layer addresses and arm LYC. A delayed call must not sleep
+     * through the next VBlank waiting for a line that has passed. */
+    if (screen == OPENING || screen == FRONT) {
+        uint8_t line = LY_REG;
+        if (line >= 40 && line < 144) {
+            return;
+        }
+    }
     /* Read buttons every refresh. The title still runs at 25 steps/s when a different
      * match speed is selected. Each step takes two or three refreshes.
-     * Decode the next picture on the first spare refresh so that only
-     * the upload remains when the next step is due. */
+     * Only the hidden background changes on the first refresh. The
+     * visible burst can wait until the next step is due. */
     if ((screen == OPENING || screen == FRONT) && !prepared && !audio_busy()) {
         uint16_t next = page + 1;
         prepare_page(next == OPENING_PAGES ? FIRST_MENU_PAGE : next);
@@ -249,16 +275,6 @@ void front_frame(void) BANKED {
     if (!prepared || audio_busy()) {
         return;
     }
-    /* Each tile needs one HBlank. If another interrupt delayed the main
-     * loop, 126 transfers may cross the next VBlank. Keep this tick in
-     * the accumulator and use the next refresh instead. At 25 Hz there
-     * is always at least one spare refresh before the next page is due.
-     * Sample LY once. In VBlank (144..153) the full next frame is free. */
-    uint8_t line = LY_REG;
-    if (line >= 8 && line < 144) {
-        clock_phase += PHASE_LIMIT;
-        return;
-    }
     if (++page == OPENING_PAGES) {
         page = FIRST_MENU_PAGE;
     }
@@ -269,6 +285,6 @@ void front_frame(void) BANKED {
         }
     }
     prepared = 0;
-    upload_page((LCDC_REG & LCDCF_BG8000) ? LOAD_9000 : LOAD_8000);
+    finish_page();
     pending_page = 1;
 }

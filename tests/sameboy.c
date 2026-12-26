@@ -103,20 +103,21 @@ static void check_selection(GB_gameboy_t *gb, unsigned selected) {
     const uint8_t *common = language_data(gb, UI_COMMON);
     const uint8_t *labels = language_data(gb, UI_SELECTED);
     const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
-    unsigned fixed_bytes = (TITLE_LABEL_TILE - 128) * 16;
+    unsigned fixed_bytes = (TITLE_ACTIVE_TILE - 128) * 16;
     assert(selected < TITLE_ROWS);
     assert(!memcmp(vram + 0x800, common, fixed_bytes));
-    for (unsigned i = 0; i < TITLE_ROWS; ++i) {
-        const uint8_t *base = i == selected ? labels : common + fixed_bytes;
-        assert(!memcmp(vram + TITLE_LABEL_TILE * 16 + i * 256, base + i * 256, 256));
-    }
+    assert(!memcmp(vram + TITLE_ACTIVE_TILE * 16, labels + selected * 256, 256));
+    assert(!memcmp(vram + TITLE_ARROW_TILE * 16, common + fixed_bytes + 256,
+                   (256 - TITLE_ARROW_TILE) * 16));
     for (unsigned y = 8; y < 8 + 2 * TITLE_ROWS; ++y) {
         for (unsigned x = 5; x < 15; ++x) {
             unsigned src = 20 * y + x, dst = 0x1800 + 32 * y + x;
             int active = (y - 8) / 2 == selected;
-            unsigned tile = active && (x == 5 || x == 14)
-                                ? TITLE_ARROW_TILE + 2 * (y & 1) + (x == 14)
-                                : map[src];
+            unsigned tile = map[src];
+            if (active) {
+                tile = x == 5 || x == 14 ? TITLE_ARROW_TILE + 2 * (y & 1) + (x == 14)
+                                         : TITLE_ACTIVE_TILE + 8 * (y & 1) + x - 6;
+            }
             unsigned attr = active ? 6 : front_attr[src];
             if (vram[dst] != tile || (GB_is_cgb_in_cgb_mode(gb) && vram[dst + 0x2000] != attr)) {
                 fprintf(stderr, "Row %u mismatch at (%u,%u), tile %u expected %u\n", selected, x, y,

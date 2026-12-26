@@ -1,11 +1,10 @@
-// The menu loops after 360 ticks. A single tick used to cost 2 KiB in ROM.
-// Keep the original three layers, but share both identical layers and the
-// individual tiles within them. Each list and every tile it names live in
-// one bank so the SM83 only needs three bank switches to assemble a page.
+// The mosaic, logo and burst repeat at different rates. Store each unique
+// layer once, contiguously, so the LCD transfer can read it straight from
+// the cartridge without a tile dictionary or a frame buffer in work RAM.
 import { readFileSync } from 'node:fs';
 import { BANK_BYTES, REGIONS, TITLE_PAGES, regionBuffer } from './layout.mjs';
 
-export const layers = [25, 49, 52]; // mosaic, star, logo
+export const layers = [25, 52, 50]; // mosaic, logo, 25 double-height sprites
 const windowBase = 0x4000;
 const first = REGIONS.opening.first;
 
@@ -27,6 +26,7 @@ const fields = {
   banners: 11 * 256,
   bannerSpans: 11 * 2,
   linkMap: 360,
+  activeMap: 20,
 };
 export const offsets = {};
 let bytes = 0;
@@ -49,49 +49,32 @@ export function pageStore(count, define) {
       '((const uint8_t *)0x' + (windowBase + offset).toString(16) + 'u)',
     );
 
-  // Reserve the first banks for text and directories. Use the rest for
-  // tile dictionaries. Never split a list at the $7fff/$8000 boundary.
-  let bank = count - 1,
-    next = BANK_BYTES;
-  const tiles = new Map(),
-    lists = new Map();
+  // The GBDK copier advances a 16-bit source pointer. A layer cannot
+  // cross $7fff because the next address belongs to video RAM.
+  let bank = count,
+    next = 0;
+  const stored = new Map();
   function store(data) {
     const key = data.toString('base64');
-    if (lists.has(key)) return lists.get(key);
-    const patterns = [];
-    for (let i = 0; i < data.length; i += 16)
-      patterns.push(data.subarray(i, i + 16).toString('hex'));
-    const missing = new Set(patterns.filter((k) => !tiles.has(k)));
-    if (next + 16 * missing.size + 2 * patterns.length > BANK_BYTES) {
-      if (++bank >= REGIONS.opening.count) throw Error('Animation exceeds available banks');
+    if (stored.has(key)) return stored.get(key);
+    if (next + data.length > BANK_BYTES) {
+      ++bank;
       next = 0;
-      tiles.clear();
     }
-    // A tile starts at a multiple of 16. The decoder only increments
-    // the low byte of its source pointer within those 16 bytes.
-    for (const pattern of patterns) {
-      if (tiles.has(pattern)) continue;
-      tiles.set(pattern, windowBase + next);
-      rom.write(pattern, bank * BANK_BYTES + next, 'hex');
-      next += 16;
-    }
-    if (bank * BANK_BYTES + next + patterns.length * 2 > rom.length - notice.length)
+    const offset = bank * BANK_BYTES + next;
+    if (offset + data.length > rom.length - notice.length)
       throw Error('Title data overlaps font notice');
     const result = [first + bank, next & 255, (windowBase + next) >> 8];
-    for (const pattern of patterns) {
-      rom.writeUInt16LE(tiles.get(pattern), bank * BANK_BYTES + next);
-      next += 2;
-    }
-    next = (next + 15) & ~15;
-    lists.set(key, result);
+    rom.set(data, offset);
+    next += data.length;
+    stored.set(key, result);
     return result;
   }
 
   function add(id, assets, pages) {
     if (pages.length !== TITLE_PAGES) throw Error('Unexpected animation length');
     const frames = [];
-    // Place like layers together to keep the dictionary small. The table
-    // in the language bank restores their original playback order.
+    // Pack equal-size blocks together to leave fewer gaps at bank ends.
     for (const [index, length] of layers.entries()) {
       for (let i = 0; i < pages.length; ++i) {
         const part = pages[i][index];
@@ -138,18 +121,12 @@ export function readPage(rom, id, i) {
       bank < 0 ||
       bank >= REGIONS.opening.count ||
       address < windowBase ||
-      address + 2 * count > windowBase + BANK_BYTES
+      address + 16 * count > windowBase + BANK_BYTES
     )
-      throw Error('Title list crosses a bank boundary');
-    const base = bank * BANK_BYTES - windowBase;
-    const list = base + address;
+      throw Error('Title layer crosses a bank boundary');
+    const start = bank * BANK_BYTES + address - windowBase;
+    result.push(rom.subarray(start, start + count * 16));
     dir += 2;
-    for (let t = 0; t < count; ++t) {
-      const addr = rom.readUInt16LE(list + t * 2);
-      if (addr < windowBase || addr >= 2 * windowBase || addr % 16)
-        throw Error('Unaligned or unmapped title pattern');
-      result.push(rom.subarray(base + addr, base + addr + 16));
-    }
   }
   return Buffer.concat(result);
 }

@@ -21,6 +21,8 @@ enum { CLEAR_FOOTER, PAUSE_LABEL, LEFT_WINS, RIGHT_WINS, WAIT_LINK, LOST_LINK };
 
 /* Auto-increment index ports at $ff68 and $ff6a, followed by their data ports. */
 enum { BG_INDEX = 0x68, OBJ_INDEX = 0x6a };
+/* Write two bytes per STAT check, including on lines with sprite fetches. */
+void write_pairs(uint8_t *dest, const uint8_t *source, uint8_t pairs) __sdcccall(0);
 void fade_colors(uint8_t port, uint8_t colors, const uint16_t *source) __sdcccall(0);
 void light(uint8_t level) BANKED;
 void beach_step(void);

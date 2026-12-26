@@ -231,34 +231,45 @@ that Story replaces at the horizon.
 
 ### Fitting five languages in one ROM
 
-The title animates 126 tiles per frame. Each tile takes 16 bytes, so storing
-432 frames for each of five languages would take 4,354,560 bytes. The entire
-cartridge holds 2 MiB. To see which pixels can be reused, look at the mosaic
-behind the lettering. It scrolls the same way in every language.
+A scrolling figure needs three inks for its yellow fill, green backdrop
+and dark outline. The logo adds one ink, which fits in the fourth slot of
+a background palette. The red burst adds two. If the burst and the mosaic
+share a tile, using slot 1 for red makes the yellow disappear whenever a
+figure crosses the edge of that tile.
 
-The scrolling figures are background tiles. The mosaic, star and title
-each use a different palette, with the same two colors at indices 2 and
-3. Restricting the mosaic to these indices keeps its outlines intact
-when they pass behind the lettering. Index 1 is red on the star.
+[The converter](../tools/opening.mjs) gives the burst its own sprite
+palette. Twenty-five 8×16 objects form seven columns. They stay in place
+while their patterns change. The transparent pixels expose the same
+mosaic as the rest of the screen. On DMG, OBP0 maps the lettering and
+red fill to the two lightest shades. On CGB, the logo and mosaic share
+three identical inks through every step of the fade.
 
-[The converter](../tools/pages.mjs) splits each frame into the mosaic, the
-star and the logo. Identical layers share a list of tile addresses. Tiles
-within a ROM bank can also be reused across lists. Each list and its tiles
-fit in one 16 KiB bank, so the CPU can read a layer without switching banks
-between tiles. The converter rebuilds every frame and compares it byte for
-byte with the artwork before compression.
+Each of the 432 frames uses 25 mosaic tiles, 52 logo tiles and 50 sprite
+tiles. At 16 bytes per tile, five translations would take 4,389,120
+bytes in a 2 MiB cartridge. [The packer](../tools/pages.mjs) stores each
+distinct layer once. The burst repeats every nine steps independently of
+the mosaic, so most frames need only three bank/address pairs. Each
+layer fits in one 16 KiB ROM bank in the order the LCD transfer needs.
+This lets [pages.c](../src/pages.c) stream directly from ROM without a
+frame buffer in work RAM.
 
-At 25 ticks per second the title has two or three LCD refreshes per tick.
-On the first refresh, [pages.c](../src/pages.c) assembles the three layers
-in a 2,016-byte buffer in work RAM. On the next, it copies one tile per
-horizontal blank into the hidden half of video RAM. [front.c](../src/front.c)
-switches [tile addressing modes][tiles] to show the completed frame. The
-menu text stays in the area shared by both modes.
+The 25 Hz animation has two or three LCD refreshes per step. Sprite
+fetches shorten HBlank on lines 0 through 55. The CPU sleeps until line
+56, then copies one tile per HBlank. On the first refresh it writes
+the logo and 12 mosaic tiles to the hidden background page. On the second
+it writes the remaining 13 and replaces the 50 sprite patterns. The LCD
+has already scanned the burst, so the new pixels first appear after
+[front.c](../src/front.c) switches [tile addressing modes][tiles] at
+VBlank. Sprite addresses always start at $8000. IDs 78 through 127
+keep the burst clear of both background pages.
 
-The 128 shared patterns divide into 60 for the static labels and
-credits, four for the selection arrows and 16 for each of the four
-choices. [Moving the cursor](../src/pages.c) replaces two rows of
-patterns, one HBlank per tile. The first menu row begins on line 64.
+The 128 shared patterns at $8800 hold 44 static tiles, 16 for the active
+label, four arrows and four quiet labels of 16 tiles each. The first menu
+row starts on line 64. A cursor move cannot wait for the burst to finish.
+It updates the upper row first and copies only eight bytes per HBlank
+while sprites are visible. The quiet labels stay in VRAM, so changing
+the selection only requires one 256-byte pattern transfer.
+
 All languages use the same nine-step pulse and the Japanese outline.
 [The lettering code](../tools/lettering.mjs) fills holes left by the
 original glyphs before drawing a translation. The angle belongs to the
@@ -267,14 +278,13 @@ columns while the outline expands around the same anchor. [The asset tests](../t
 decode the packed pixels and compare the edges of every row and column
 to the Japanese version, including the initial zoom.
 
-The court leaves object positions in hardware OAM. The CGB still fetches
-these objects with display bit LCDC.1 clear. This can shorten the next
-HBlank enough to lose bytes from the end of a tile. Clearing the shadow
-table in work RAM alone has no effect until another DMA transfer.
-`reset_display()` clears hardware OAM directly while the LCD is stopped.
-[The title test](../tests/title.c) follows page flips and compares all
-126 visible tiles against the layer lists in ROM after menu, language
-and match changes.
+A leftover court sprite below line 55 would shorten a transfer HBlank.
+With DMA disabled, clearing the shadow table in work RAM has no effect
+on hardware OAM. `reset_display()` clears all 40 slots with the LCD off
+before installing the burst. [The title test](../tests/title.c) checks
+the active background page and the separately timed sprite patterns
+against the ROM. It also checks for blocked VRAM writes, late cursor
+changes and early sprite uploads after returning from other screens.
 
 [Each language](../tools/languages.mjs) has a [bank](../tools/layout.mjs)
 with the same layout. Changing language selects a different bank. For

@@ -17,6 +17,7 @@
 #define UI_BANNERS ((const uint8_t *)0x72cbu)
 #define UI_BANNER_SPANS ((const uint8_t *)0x7dcbu)
 #define UI_LINK_MAP ((const uint8_t *)0x7de1u)
+#define UI_ACTIVE_MAP ((const uint8_t *)0x7f49u)
 extern const uint8_t opening_map[360];
 extern const uint8_t opening_attr[360];
 extern const uint8_t front_attr[360];
@@ -24,4 +25,5 @@ extern const uint16_t logo_ramp[408];
 extern const uint16_t settings_ramp[476];
 extern const uint16_t intro_ramp[896];
 extern const uint16_t front_ramp[544];
+extern const uint8_t burst_oam[100];
 extern const uint8_t settings_attr[360];

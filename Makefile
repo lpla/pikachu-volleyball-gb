@@ -78,7 +78,7 @@ build/main.o build/match.o build/options.o build/front.o build/link.o: src/game.
 build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.h src/sound.h
 build/match.o build/options.o build/front.o: src/timing.h src/link.h
 build/match.o build/options.o build/lighting.o build/front.o: src/video.h
-build/pages.o: src/front.h
+build/pages.o: src/front.h src/video.h
 build/match.o build/video.o build/sky.o build/front.o: src/sky.h
 build/link.o: src/link.h
 
@@ -140,7 +140,7 @@ modes-check: all difficulty build/modes-test build/cable
 		"$(SAMEBOY)/build/bin/BootROMs/cgb_boot.bin" dmg cgb 18000 build/legs --legs
 	cmp build/legs1.trace build/legs2.trace
 
-build/title-test: tests/title.c $(OBSERVERS) src/game.h src/front.h build/opening.h | build
+build/title-test: tests/title.c $(OBSERVERS) src/game.h src/front.h build/opening.h build/opening.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/title.c $(EMU_LIB)
 .PHONY: title-check endurance
 # Keep the longer return-path and GB soundtrack runs out of the quick checks.
