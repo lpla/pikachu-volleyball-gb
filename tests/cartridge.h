@@ -107,6 +107,7 @@ static inline void record_step(FILE *out, const Cartridge *view, Input first, In
      * oracle computes its own CPU decisions. */
     fprintf(out, "T %d %d %d %d %d %d ", first.x, first.y, first.hit, second.x, second.y,
             second.hit);
-    record(out, *view->on_floor, &b, &p1, &p2, &actual1, &actual2, word_at(view->rng));
+    record(out, *view->on_floor, &b, &p1, &p2, &actual1, &actual2, word_at(view->rng),
+           *view->voice_sound, *view->sound);
 }
 #endif

@@ -13,7 +13,7 @@ enum {
     FRAME_BEGIN = 0x11, /* After VBlank, before sampling input. */
     FRAME_END = 0x22,   /* All work for this refresh is done. */
     STEP_BEGIN = 0x31,  /* Human controls decoded, CPU decisions still pending. */
-    STEP_END = 0x32,    /* All 51 fields valid before drawing the effect. */
+    STEP_END = 0x32,    /* Physics and sound events ready before drawing. */
     NEXT_SERVE = 0x55,
     MATCH_WON = 0x56,
     STUDIO_VISIBLE = 0x60,

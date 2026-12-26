@@ -37,6 +37,7 @@ enum {
     SOLO_RALLY
 };
 static int menu_wait, menu_offset;
+static bool wave_pending;
 static unsigned target_language, checks;
 static int skip, opening_stage, entrance[5], voice_count, impact_count, simultaneous;
 static unsigned front_start, front_max, front_gaps, front_tasks;
@@ -217,6 +218,14 @@ static void check_oam(void) {
     static uint8_t expected[160];
     if (local > 1) {
         assert(!memcmp(expected, oam, sizeof expected));
+        /* A wrong palette in the shadow table also survives a perfect
+         * DMA. Check visible ball, player and shadow slots independently. */
+        for (unsigned i = 0; i < 28; i++) {
+            if (oam[i * 4]) {
+                unsigned ink = i < 4 ? 1 : i < 22 ? 0 : 3;
+                assert((oam[i * 4 + 3] & 7) == ink);
+            }
+        }
     }
     memcpy(expected, ram.shadow_OAM, sizeof expected);
 }
@@ -362,6 +371,11 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
     if (apu && addr >= 0xff10 && addr <= 0xff3f) {
         static int recording;
         if (recording) {
+            if (addr >= 0xff30) {
+                wave_pending = true;
+            } else if (addr == 0xff1e && (v & 0x80)) {
+                wave_pending = false;
+            }
             fprintf(apu, "%llu,%d,%u,%u,%u,%d\n", (unsigned long long)counter, local, addr - 0xff00,
                     v, R(paused), R(screen) == MATCH);
         } else if (addr == 0xff25 && v == 0xff && R(screen) == MATCH) {
@@ -402,6 +416,11 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
             if (y < 16 || (y >= 20 && y < 32) || (y >= 40 && y < 56) || (y >= 61 && y < 72) ||
                 y >= 80) {
                 late_scroll++;
+            }
+            /* A timely write can still move a cloud by half the map
+             * when READY blinks. Its band and the court stay fixed. */
+            if (base == 32 || base == 72) {
+                assert(v == 0);
             }
             if (y >= base && y - base > max_delay) {
                 max_delay = y - base;
@@ -798,6 +817,14 @@ int main(int argc, char **argv) {
             GB_set_key_mask(gb, keys());
         }
     }
+    /* VBlank can split a 16-byte wave upload. Finish the current
+     * packet through the NR34 trigger. A missing trigger still fails
+     * before the next timer interrupt (16,384 normal-speed T-cycles). */
+    uint64_t deadline = counter + 2 * 16384;
+    while (wave_pending && counter < deadline) {
+        counter += GB_run(gb);
+    }
+    assert(!wave_pending);
     if (sequence == LANGUAGE_TOUR) {
         assert(checks == 13);
     }

@@ -192,8 +192,18 @@ export function opening(reduce, { data }, lang) {
   assets.common = common;
   assets.menu = order;
   data('front_attr', colors);
+  // The mosaic still shows through the burst and wordmark. Share
+  // both background colors across the three palettes, including fades.
+  const mosaic = '309b38 123c1a';
   const palettes = pal(
-    'fafd71 a9ae1c 289432 123c1a  fff738 f12615 289432 123c1a  ffed16 a9ae1c 289432 123c1a  fbf8e6 8dd6a3 2c6340 0b201f  20eeed 79ffb1 023131 113c25  fffee4 ffc755 3a6545 0d2f27 fff7bd e92d19 9a150f 361622  fff7c3 3ac851 922926 102f22',
+    `fafd71 a9ae1c ${mosaic}
+     fff738 f12615 ${mosaic}
+     ffed16 a9ae1c ${mosaic}
+     fbf8e6 8dd6a3 2c6340 0b201f
+     20eeed 79ffb1 023131 113c25
+     fffee4 ffc755 3a6545 0d2f27
+     fff7bd e92d19 9a150f 361622
+     fff7c3 3ac851 922926 102f22`,
   );
   data(
     'logo_ramp',
@@ -270,7 +280,9 @@ export function opening(reduce, { data }, lang) {
         r.map((empty, i) => {
           if (f <= 30) return 3;
           const v = green[(y + j + d) % 40][(x + i + d) % 40];
-          return v === 1 && w !== 40 ? 2 : v;
+          // Ink 1 belongs to the red burst in one palette. Keep the entire
+          // moving pattern in inks 2 and 3 so it never changes at a tile edge.
+          return v === 1 ? 2 : v;
         }),
       );
     // A 5×5 mosaic, a 7×7 burst and a 13×4 title take 126 tiles. Both pages use the same

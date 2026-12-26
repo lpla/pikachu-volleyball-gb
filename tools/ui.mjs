@@ -105,12 +105,9 @@ export function buildInterface(reduce, lang, shared) {
     if (textWidth(text) > 60) throw Error('Row too wide ' + text);
     label(title, 18, 32 + 16 * i, text, 0, 6);
   });
-  // Four-pixel spaces keep a six-pixel margin on both sides.
-  let x = 6;
-  for (const word of ['GB', 'PORT', 'Leopoldo', 'Pla', '@lpla']) {
-    label(title, x, 120, word, 1, 6);
-    x += textWidth(word) + 4;
-  }
+  // Two lines fit between the last setting (96..103) and the button hints (136..143).
+  centered(title, 111, 'GB PORT 2026', 1);
+  centered(title, 121, 'Leopoldo Pla @lpla', 1);
   // The only choice here is which console supplies the clock.
   lang.roles.forEach((text, i) => centered(link, 32 + 24 * i, text, 0, 8));
   lang.peer.forEach((text, i) => centered(link, 88 + 16 * i, text, 1));

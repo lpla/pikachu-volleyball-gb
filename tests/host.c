@@ -21,7 +21,7 @@ int main(void) {
             in1 = (Input){a, b, c};
             in2 = (Input){d, e, f};
             step();
-            record(stdout, on_floor, &ball, &left, &right, &in1, &in2, rng);
+            record(stdout, on_floor, &ball, &left, &right, &in1, &in2, rng, voice_sound, sound);
             advance_flash();
         } else if (op == WINNER) {
             declare_winner(a);

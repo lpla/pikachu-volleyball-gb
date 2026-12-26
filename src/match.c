@@ -209,9 +209,12 @@ static void play(void) {
         if (--slow % interval) {
             return;
         }
-        /* Start the fade now and finish it over the next five ticks. */
+        /* The last slow step already belongs to round(). Only the next
+         * five ticks belong to afterEndOfRound(). Link transmits inputs,
+         * not clocks, so both peers must keep the original six-byte gap
+         * when playing against a v0.7.0 cartridge. */
         if (!slow) {
-            break_ticks = 6;
+            break_ticks = link_role ? LINK_FADE_STEPS : ROUND_FADE_STEPS;
         }
     }
     wind_step();

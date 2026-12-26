@@ -147,7 +147,8 @@ if (flags.includes('--stress')) {
 
 let stats = [];
 for (const [profile, mode, count, hz, mask, goal] of [
-  ['left', 0, 4739, 25, 2, 15],
+  // The buttons repeat by LCD frame. Leave time to reach 15 after the shorter fade.
+  ['left', 0, 5750, 25, 2, 15],
   ['slow', 2, 4599, 20, 2, 15],
   ['demo', 1, 9399, 30, 3, 15],
 ]) {
@@ -187,6 +188,10 @@ for (const [profile, mode, count, hz, mask, goal] of [
     if (mask !== 3) assert(paused.length === 53 && paused.every((r) => !r.tick));
     const first = ticks[0].frame;
     assert.equal(first, Math.ceil((72 * 262144) / (4389 * hz)));
+    // round() performs the final slow-motion step itself. Count only
+    // afterEndOfRound() before the 30-tick READY phase.
+    const breaks = rows.filter((r, i) => r.intermission && !rows[i - 1]?.intermission);
+    assert(breaks.length && breaks.every((r) => r.tick && r.intermission === 5));
     const last = rows.at(-1);
     const summary = {
       model,

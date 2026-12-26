@@ -5,7 +5,6 @@
 #include <gb/gb.h>
 #include "sky.h"
 
-volatile uint8_t visible_banner;
 uint8_t beach_pending;
 static volatile uint8_t near_clouds, far_clouds;
 static uint8_t wind;
@@ -16,8 +15,9 @@ void sky_isr(void) __critical __interrupt {
         SCX_REG = far_clouds;
         LYC_REG = 32;
         break;
-    case 32: /* Either clouds or a stationary banner. */
-        SCX_REG = visible_banner ? 0 : far_clouds;
+    case 32: /* The banner and its two flanking clouds share one scroll register.
+              * Keep their anchors fixed even during the off phase of READY. */
+        SCX_REG = 0;
         LYC_REG = 56;
         break;
     case 56:

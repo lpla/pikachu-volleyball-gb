@@ -89,13 +89,12 @@ function makeCourt(reduce, { data }) {
     [56, 22, 21],
     [112, 22, 19],
     [136, 22, 19],
-    [0, 42, 19],
-    [136, 46, 19],
     [32, 62, 21],
     [96, 62, 19],
     [120, 62, 19],
-    [144, 61, 19],
+    [8, 61, 19],
   ]) {
+    if (x + w > scene[0].length) throw Error('Cloud crosses the scroll map seam');
     copy(scene, reduce('objects/cloud', w, Math.round(w * 0.46), 'cloud'), x, y);
   }
   copy(scene, reduce('objects/mountain', 160, 23, 'mountain'), 0, 85);
@@ -214,10 +213,18 @@ function makeMaps(reduce, tables) {
   }
   background.tiles.splice(counter, 12, ...digits[1], ...digits[0], ...digits[0]);
   data('digits', digits);
-  const map = index(scene, background);
+  // Story replaces patterns 86..134. Keep the sky and terrain in separate
+  // ranges even when two rows of clouds share the same patterns.
+  const map = index(scene.slice(0, 80), background);
+  if (background.tiles.length > 86) throw Error('Sky overlaps the Story horizon');
+  reserve(86 - background.tiles.length);
+  map.push(...index(scene.slice(80), background));
   for (let [x, y] of [
     [1, 2],
     [14, 2],
+    // The sides of the banner can share the animated puff without scrolling.
+    [0, 5],
+    [17, 5],
     [12, 7],
   ]) {
     for (let i = 0; i < 6; i++) map[x + (i % 3) + (y + (i >= 3)) * 20] = puff + i;

@@ -92,6 +92,13 @@ The web version normally uses `Math.random()`. The cartridge uses a
 [the test](../tests/oracle.mjs) supplies the same stream to both.
 The original Windows executable's random sequence remains unknown.
 
+The comparison also reads the sound flags after each step. The reference
+can request several sounds at once. The cartridge mixes one voice with
+one impact. [The test](../tests/oracle.mjs) checks the selected pair in
+both builds of the C engine and in traces from the cartridge. For example,
+jumping and smashing together selects the smash voice. A ball impact
+can still sound on the same tick.
+
 ## Story and match format
 
 [The title](../src/front.c) keeps its cursor separate from the last
@@ -166,6 +173,12 @@ per second. Between ticks the game can upload a score digit or a new wave
 pattern. [beach.h](../src/beach.h) advances the [scenery][waves] on the
 game clock and keeps its random numbers separate from the players'.
 
+After a point, the sixth slow-motion step ends the rally. The reference
+then spends five ticks fading out and 30 ticks showing READY. Counting
+the last slow step again adds 40 ms per point at 25 Hz. Link keeps the
+six-tick gap used by v0.7.0 because the two consoles exchange inputs
+without a separate signal to start the next serve.
+
 ### Graphics
 
 [sprites.c](../src/sprites.c) scales both axes of the [432 × 304 court][draw]
@@ -207,9 +220,14 @@ The renderer copies from the first changed block through the last. A first
 frame or a skipped size needs all 256 bytes. [The asset tests](../tests/tools.mjs)
 rebuild each size from these partial copies and compare it with the full image.
 
-The clouds share their patterns across two scrolling bands. Update them
-before the first band needs them. [art.mjs](../tools/art.mjs) verifies that
-the skipped rows stay the color of the sky at every cloud size.
+[The sky interrupt](../src/sky.c) gives the upper and lower cloud bands
+different speeds. The two middle clouds share lines 32–55 with READY.
+The LCD has one horizontal scroll offset per line, so the middle pair
+changes size in place. Switching that offset each time READY blinks
+would also move both clouds. All three bands share six animated patterns.
+Update them before the top band needs them. [art.mjs](../tools/art.mjs)
+checks the upload bounds and keeps the sky clear of the 49 patterns
+that Story replaces at the horizon.
 
 ### Fitting five languages in one ROM
 
@@ -217,6 +235,11 @@ The title animates 126 tiles per frame. Each tile takes 16 bytes, so storing
 432 frames for each of five languages would take 4,354,560 bytes. The entire
 cartridge holds 2 MiB. To see which pixels can be reused, look at the mosaic
 behind the lettering. It scrolls the same way in every language.
+
+The scrolling figures are background tiles. The mosaic, star and title
+each use a different palette, with the same two colors at indices 2 and
+3. Restricting the mosaic to these indices keeps its outlines intact
+when they pass behind the lettering. Index 1 is red on the star.
 
 [The converter](../tools/pages.mjs) splits each frame into the mosaic, the
 star and the logo. Identical layers share a list of tile addresses. Tiles

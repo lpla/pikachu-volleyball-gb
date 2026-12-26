@@ -16,7 +16,7 @@ export const words = {
   creator: 'SATOSHI TAKENOUCHI',
   web: 'WEB',
   author: 'KYUTAE LEE',
-  port: 'GAME BOY',
+  port: 'GAME BOY 2026',
   developer: 'Leopoldo Pla @lpla',
   swap: 'SWITCH SIDES!|コートこうたい!|코트 교대!|交換場地!|¡CAMBIO DE LADO!',
   right: 'PLAY ON THE RIGHT|つぎは みぎがわ|이번에는 오른쪽|這次換右邊|AHORA A LA DERECHA',

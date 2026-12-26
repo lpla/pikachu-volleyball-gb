@@ -124,6 +124,9 @@ for (const [id, lang] of languages.entries()) {
   for (let f = 0; f < TITLE_PAGES; f++) {
     const page = readPage(title, id, f);
     assert.equal(page.length, 126 * 16);
+    // Each high bit must be set in the 5×5 mosaic. A low bit on its own
+    // uses ink 1, which changes color or disappears under the red star.
+    for (let i = 1; i < 25 * 16; i += 2) assert.equal(page[i], 0xff);
     assert.deepEqual(outline(page), expected[f], lang.code + ' star at frame ' + f);
     if (f >= 72 && f < 81) {
       const slope = sloganSlope(page);

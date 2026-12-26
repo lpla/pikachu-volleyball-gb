@@ -59,7 +59,26 @@ for (let side of ['P1', 'P2'])
     ' ',
   ))
     names.push(side + '.' + k);
-names.push('rng');
+names.push('rng', 'voice', 'impact');
+
+// playSoundEffect() consumes independent JS flags. The cartridge can start
+// one voice and one impact per tick. Resolve simultaneous requests in
+// physics order, then clear every flag, including the ones that lost.
+const sounds = { cheer: 1, hit: 2, jump: 3, smash: 6, floor: 7 }; // physics.h
+function soundEvents() {
+  let voice = 0;
+  for (const { sound } of [game.player1, game.player2]) {
+    if (sound.chu) voice = sounds.jump;
+    if (sound.pika) voice = sounds.hit;
+    if (sound.pipikachu) voice = sounds.cheer;
+    sound.chu = sound.pika = sound.pipikachu = false;
+  }
+  const { sound } = game.ball;
+  const impact = sound.powerHit ? sounds.smash : sound.ballTouchesGround ? sounds.floor : 0;
+  sound.powerHit = sound.ballTouchesGround = false;
+  return [voice, impact];
+}
+
 let steps = 0,
   landings = 0,
   smashes = 0,
@@ -87,6 +106,7 @@ function play(a, b) {
     ...player(game.player1, a),
     ...player(game.player2, b),
     seed,
+    ...soundEvents(),
   ].join(' ');
   steps++;
   if (floor) ground++;

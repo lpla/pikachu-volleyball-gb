@@ -18,7 +18,7 @@ static const uint8_t banner_map[] = {BANNER,      BANNER + 1,  BANNER + 2,  BANN
                                      BANNER + 8,  BANNER + 9,  BANNER + 10, BANNER + 11,
                                      BANNER + 12, BANNER + 13, BANNER + 14, BANNER + 15};
 static Beach beach;
-static uint8_t displayed_wave, displayed_cloud, footer_on;
+static uint8_t displayed_wave, displayed_cloud, footer_on, visible_banner;
 
 /* Court updates run with audio and scanline interrupts enabled. An interrupt
  * between reading STAT and writing to VRAM can delay a store until the LCD
