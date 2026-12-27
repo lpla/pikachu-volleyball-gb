@@ -4,6 +4,8 @@ import { readFileSync as read, writeFileSync as write } from 'node:fs';
 import { strict as assert } from 'node:assert';
 import { BANK_BYTES, BANKS, REGIONS } from './layout.mjs';
 
+import { packSides } from './sides.mjs';
+
 const cart = read('build/base.gb');
 const definitions = read('build/base.noi', 'utf8').matchAll(/^DEF (\S+) 0x([\da-f]+)/gim);
 const symbols = new Map([...definitions].map((match) => [match[1], parseInt(match[2], 16)]));
@@ -103,6 +105,7 @@ function saveDebugSymbols() {
 
 checkLayout();
 addRegions();
+packSides(cart);
 // Bank 125 is reserved for the sampled kit. Reject any growth of the
 // title or linked code into that bank, including partially filled pages.
 const kit = read('build/drums.bin');

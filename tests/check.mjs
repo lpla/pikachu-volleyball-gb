@@ -156,7 +156,8 @@ for (const [profile, mode, count, hz, mask, goal] of [
   for (const model of ['dmg', 'cgb']) {
     const path = 'build/' + model + '-' + profile;
     const capture = flags.includes('--capture') && mode === 1 ? 1490 : 0;
-    // The CPU demo starts after 538 idle refreshes on the title.
+    // The long exhibition enters through the real idle timeout. Its
+    // counter is disabled by the test only after reaching the court.
     const logdata = play(path, model, mode, count + (mode === 1 ? 538 : 0), capture);
     const file = path + '.trace';
     const records = read(file);

@@ -11,6 +11,7 @@ extern uint8_t language;
 void change_language(uint8_t forward);
 void load_mark(void);
 void load_labels(uint8_t show_menu);
+void side_tiles(void);
 void choice_tiles(uint8_t row, uint8_t selected);
 
 #endif

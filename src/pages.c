@@ -7,6 +7,7 @@
 #include <string.h>
 #include "front.h"
 #include "game.h"
+#include "modes.h"
 #include "language.h"
 #include "video.h"
 
@@ -91,6 +92,21 @@ label_half:
 }
 // clang-format on
 
+/* tools/sides.mjs packs two maps just after the standard 10 x 2 map.
+ * A direction change touches only these two short rows. */
+static void side_map(void) {
+    const uint8_t *map = UI_ACTIVE_MAP + 20 + (human_right ? 2 * SIDE_COLUMNS : 0);
+    write_pairs((uint8_t *)(0x9900u + SIDE_X), map, SIDE_COLUMNS / 2);
+    write_pairs((uint8_t *)(0x9920u + SIDE_X), map + SIDE_COLUMNS, SIDE_COLUMNS / 2);
+}
+
+void side_tiles(void) {
+    uint8_t previous = CURRENT_BANK;
+    SWITCH_ROM(UI_BANK);
+    side_map();
+    SWITCH_ROM(previous);
+}
+
 /* Four quiet labels stay resident. The selected label has one shared
  * slot, flanked by the same two arrow tiles in each row. */
 void choice_tiles(uint8_t row, uint8_t selected) {
@@ -112,6 +128,16 @@ void choice_tiles(uint8_t row, uint8_t selected) {
         } else {
             set_bkg_data(TITLE_ACTIVE_TILE, 16, src);
         }
+    }
+    if (row == PLAY_SOLO) {
+        if (selected) {
+            side_map();
+        } else {
+            write_pairs((uint8_t *)(0x9900u + SIDE_X), UI_MENU + 160 + SIDE_X, SIDE_COLUMNS / 2);
+            write_pairs((uint8_t *)(0x9920u + SIDE_X), UI_MENU + 180 + SIDE_X, SIDE_COLUMNS / 2);
+        }
+        SWITCH_ROM(previous);
+        return;
     }
     for (uint8_t i = 0; i < 2; ++i) {
         const uint8_t *map = selected ? UI_ACTIVE_MAP + 10 * i : UI_MENU + (y + i) * 20 + 5;

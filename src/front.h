@@ -3,6 +3,7 @@
 
 /* tools/opening.mjs packs the four 8 x 2 labels at the end of the
  * shared VRAM page, immediately after the two 1 x 2 arrows. */
+enum { SIDE_COLUMNS = 14, SIDE_X = (20 - SIDE_COLUMNS) / 2 };
 enum { PLAY_SOLO, PLAY_LINK, PLAY_STORY, SETTINGS, TITLE_ROWS };
 enum {
     TITLE_LABEL_TILE = 256 - TITLE_ROWS * 16,

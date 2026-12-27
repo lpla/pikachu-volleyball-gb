@@ -3,12 +3,13 @@
 #include <sameboy/gb.h>
 #include "keys.h"
 #include "game.h"
+#include "timing.h"
 #include "modes.h"
 #define EXTRA_WATCHED(X)                                                                           \
-    X(series)                                                                                      \
-    X(mode_page)                                                                                   \
-    X(round_index)                                                                                 \
-    X(beach_id) X(human_total) X(opponent_total) X(held) X(leg) X(paired) X(two_legs) X(human_right)
+    X(idle)                                                                                        \
+    X(demo_left)                                                                                   \
+    X(series) X(mode_page) X(round_index) X(beach_id) X(human_total) X(opponent_total) X(held)     \
+        X(leg) X(paired) X(two_legs) X(human_right)
 #include "cartridge.h"
 #include "font.inc"
 
@@ -18,7 +19,7 @@ static GB_gameboy_t *gb;
 static uint64_t cycles, lastv, begin;
 static uint32_t pixels[160 * 144];
 static unsigned ready, done, count, ticks, peak, misses, late, active, lines, playing;
-static unsigned channel[4];
+static unsigned channel[4], title_lines;
 static const char *prefix;
 static void capture(const char *id, int n) {
     char name[256];
@@ -40,17 +41,19 @@ static void blank(GB_gameboy_t *g, GB_vblank_type_t type) {
         return;
     }
     lastv = cycles;
-    if (!playing) {
+    int title = R(screen) == FRONT;
+    if (!playing && !title) {
         return;
     }
+    unsigned *peak_lines = title ? &title_lines : &lines;
     const uint8_t *oam = GB_get_direct_access(g, GB_DIRECT_ACCESS_OAM, NULL, NULL);
     unsigned char line[144] = {0};
     for (int i = 0; i < 40; i++) {
         int y = oam[4 * i] - 16;
-        for (int j = y; j < y + 8; j++) {
+        for (int j = y; j < y + (title ? 16 : 8); j++) {
             if (j >= 0 && j < 144) {
-                if (++line[j] > lines) {
-                    lines = line[j];
+                if (++line[j] > *peak_lines) {
+                    *peak_lines = line[j];
                 }
             }
         }
@@ -224,17 +227,51 @@ static void start_point(void) {
     }
     assert(!R(wait_ticks) && !R(slow) && !R(break_ticks) && !R(ended));
 }
+/* Read the live background after each direction change. On the wide
+ * labels the center must stay identical while the two badges trade
+ * places. English and Spanish change only the words in the middle. */
+static void check_sides(unsigned language) {
+    const uint8_t *map = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
+    uint8_t left[2][14];
+    for (unsigned y = 0; y < 2; ++y) {
+        memcpy(left[y], map + 0x1903 + y * 32, 14);
+    }
+    tap(KEY_LEFT);
+    assert(!R(human_right));
+    tap(KEY_RIGHT);
+    assert(R(human_right) && R(language) == language && R(screen) == FRONT);
+    capture("right", language);
+    for (unsigned y = 0; y < 2; ++y) {
+        const uint8_t *row = map + 0x1903 + y * 32;
+        if (language == 0 || language == 4) {
+            assert(!memcmp(row, left[y], 4) && !memcmp(row + 10, left[y] + 10, 4));
+            assert(memcmp(row + 4, left[y] + 4, 6));
+        } else {
+            assert(memcmp(row, row + 12, 2));
+            assert(!memcmp(row, left[y] + 12, 2) && !memcmp(row + 12, left[y], 2));
+            assert(!memcmp(row + 2, left[y] + 2, 10));
+        }
+    }
+    tap(KEY_LEFT);
+    assert(!R(human_right));
+    for (unsigned y = 0; y < 2; ++y) {
+        assert(!memcmp(map + 0x1903 + y * 32, left[y], 14));
+    }
+    tap(KEY_RIGHT);
+}
+
 static void menu(void) {
     for (unsigned i = 0; i < 5; ++i) {
         wait_frames(17);
         capture("title", i);
-        tap(KEY_LEFT);
-        assert(R(language) == i && R(screen) == FRONT);
-        tap(KEY_RIGHT);
+        assert(!R(human_right));
+        check_sides(i);
         tap(KEY_SELECT);
+        assert(R(human_right));
         assert(R(language) == i && R(screen) == FRONT);
         tap(KEY_DOWN);
         tap(KEY_A);
+        assert(!R(human_right));
         assert(R(screen) == PICK_ROLE && !R(cursor));
         capture("link", i);
         tap(KEY_DOWN);
@@ -380,13 +417,16 @@ static void side_help(unsigned side, unsigned picture) {
 
 /* A missed serve is a legal point. Run to the net on both sides
  * to finish a pair by sending buttons alone. */
-static void legs(unsigned story_game) {
+static void legs(unsigned story_game, unsigned first_right) {
     unsigned seed = 0, human = 0, opponent = 0;
     for (unsigned i = 0; i < 2; ++i) {
+        unsigned side = first_right ^ i;
+        unsigned picture = 4 * first_right + story_game * 2 + i;
         launch();
+        assert(!read_player(ram.left).stand && !read_player(ram.right).stand);
         assert(R(paired) && R(leg) == i && R(round_index) == 0);
-        assert(R(series) == story_game && R(cpu_mask) == (i ? CPU_LEFT : CPU_RIGHT));
-        assert(R(human_right) == i);
+        assert(R(series) == story_game && R(cpu_mask) == (side ? CPU_LEFT : CPU_RIGHT));
+        assert(R(human_right) == side);
         if (!i) {
             seed = word_at(ram.match_seed);
         }
@@ -396,22 +436,22 @@ static void legs(unsigned story_game) {
         assert(R(goal) == (story_game ? 3 : 15) && R(hz) == 25);
         start_point();
         wait_frames(2);
-        capture("serve", story_game * 2 + i);
-        side_help(i, story_game * 2 + i);
+        capture("serve", picture);
+        side_help(side, picture);
         for (unsigned t = 0; t < 18000 && !R(ended); ++t) {
-            frame(i ? KEY_LEFT : KEY_RIGHT);
+            frame(side ? KEY_LEFT : KEY_RIGHT);
         }
         assert(R(ended));
-        human += i ? R(score2) : R(score1);
-        opponent += i ? R(score1) : R(score2);
+        human += side ? R(score2) : R(score1);
+        opponent += side ? R(score1) : R(score2);
         wait_frames(48);
-        capture("end", story_game * 2 + i);
+        capture("end", picture);
         tap(KEY_START);
         assert(R(screen) == MODES && R(mode_page) == (!i           ? SWITCH_SIDES
                                                       : story_game ? GAME_OVER
                                                                    : COMPLETE));
         assert(R(human_total) == human && R(opponent_total) == opponent);
-        capture("leg", story_game * 2 + i);
+        capture("leg", picture);
     }
     if (story_game) {
         launch();
@@ -433,10 +473,10 @@ static void format(void) {
     capture("format", 0);
     tap(KEY_B);
     tap(KEY_UP);
-    legs(STORY);
+    legs(STORY, 0);
     tap(KEY_UP);
     tap(KEY_UP);
-    legs(CLASSIC);
+    legs(CLASSIC, 0);
     /* Change the common settings, then play Classic and Story.
      * Only the point limit is supposed to change between them. */
     tap(KEY_UP);
@@ -474,8 +514,167 @@ static void format(void) {
     assert(R(screen) == FRONT && R(hz) == 30 && R(goal) == 15);
 }
 
+/* One countdown update is one call of the PC dispatcher, not one
+ * physics step or one LCD refresh. Use the hardware clock directly
+ * instead of calling the cartridge's phase accumulator. */
+static void enter_demo(void) {
+    unsigned idle = word_at(ram.idle);
+    assert(R(screen) == FRONT && idle < 538);
+    wait_frames(537 - idle);
+    assert(R(screen) == FRONT && word_at(ram.idle) == 537);
+    frame(0);
+    assert(R(screen) == FADE);
+    for (int i = 0; i < 150 && R(screen) == FADE; ++i) {
+        frame(0);
+    }
+    assert(R(screen) == MATCH && R(cpu_mask) == CPU_BOTH && !R(paired));
+    assert(R(wait_ticks) == 71 && word_at(ram.demo_left) == 900);
+}
+
+static void demo(unsigned rate) {
+    tap(KEY_UP);
+    tap(KEY_A);
+    tap(KEY_DOWN);
+    if (rate != 25) {
+        tap(rate == 30 ? KEY_RIGHT : KEY_LEFT);
+    }
+    assert(R(hz) == rate);
+    tap(KEY_B);
+    tap(KEY_DOWN);
+    enter_demo();
+    unsigned updates = 0, slow_steps = 0, serves = 0, fades = 0;
+    unsigned start = count;
+    uint64_t phase = 0;
+    while (updates < 900) {
+        assert(R(screen) == MATCH && count - start < 3600);
+        phase += 70224 * rate;
+        unsigned before = ticks;
+        if (phase >= 4194304) {
+            phase -= 4194304;
+            if (!R(slow) || (R(slow) - 1) % (rate / 5) == 0) {
+                ++updates;
+                /* Update 900 exits instead of dispatching a phase. */
+                if (updates < 900) {
+                    slow_steps += !!R(slow);
+                    fades += !!R(break_ticks);
+                    serves += !!R(wait_ticks);
+                }
+            }
+        }
+        frame(0);
+        assert(word_at(ram.demo_left) == 900 - updates);
+        if (updates == 900) {
+            assert(ticks == before && R(screen) == INTRO);
+        }
+    }
+    printf("demo hz=%u frames=%u updates=%u preparation=%u slow=%u fade=%u physics=%u\n", rate,
+           count - start, updates, serves, slow_steps, fades, ticks);
+    assert(serves > 71 && slow_steps >= 6 && fades >= 5 && ticks + serves + fades == 899);
+    wait_frames(60);
+    assert(R(screen) == INTRO);
+    capture("studio", rate);
+}
+
+static void exit_match(void) {
+    tap(KEY_START);
+    assert(R(paused));
+    tap(KEY_SELECT);
+    assert(!R(paused) && !R(human_right) && R(screen) == FRONT);
+}
+
+/* Both histories lead to the same inputs and initial seed in game two.
+ * Obtain stand=1 from a real rally, without writing memory. The second
+ * serve has boldness 3, matching the two Windows observations. */
+static void standby(unsigned warm) {
+    assert(!word_at(ram.idle));
+    wait_frames(83);
+    launch();
+    assert(word_at(ram.match_seed) == 37357 && !read_player(ram.right).stand);
+    if (warm) {
+        while (ticks < 56) {
+            frame(0);
+        }
+    }
+    assert(read_player(ram.right).stand == warm);
+    exit_match();
+    assert(word_at(ram.idle) <= 4);
+    wait_frames(4 - word_at(ram.idle));
+    launch();
+    assert(word_at(ram.match_seed) == 24997 && read_player(ram.right).stand == warm);
+    assert(read_player(ram.right).bold == 3 && !read_player(ram.left).stand);
+    assert(!R(score1) && !R(score2) && !R(server) && !R(paused));
+    char path[256];
+    snprintf(path, sizeof path, "%s-%s.csv", prefix, warm ? "warm" : "cold");
+    FILE *f = fopen(path, "w");
+    assert(f);
+    fprintf(f, "step,xBall,yBall,vx,vy,landing,xR,yR,bold,stand,rng\n");
+    for (unsigned i = 0; i <= 56; ++i) {
+        if (i) {
+            unsigned before = ticks;
+            while (ticks == before) {
+                frame(0);
+            }
+        }
+        Player p = read_player(ram.right);
+        Ball b = read_ball(ram.ball);
+        fprintf(f, "%u,%d,%u,%d,%d,%d,%d,%u,%u,%u,%u\n", i, b.x, b.y, b.vx, b.vy, b.land, p.x, p.y,
+                p.bold, p.stand, word_at(ram.rng));
+    }
+    fclose(f);
+    Ball b = read_ball(ram.ball);
+    assert(b.x == 266 && b.y == 216 && b.vy == -21 && b.vx == (warm ? -1 : -5));
+    assert(read_player(ram.right).x == (warm ? 270 : 282));
+    assert(read_player(ram.right).stand == !warm);
+    printf("game 2 seed=%u initial stand=%u tick 56 xR=%d vx=%d\n", word_at(ram.match_seed), warm,
+           read_player(ram.right).x, b.vx);
+}
+
+static void continuity(void) {
+    const unsigned exits[] = {KEY_START, KEY_SELECT, KEY_A, KEY_B};
+    unsigned l = 0, r = 0;
+    for (int i = 0; i < 4; ++i) {
+        enter_demo();
+        assert(read_player(ram.left).stand == l && read_player(ram.right).stand == r);
+        for (int n = 0; n < 1350 && !read_player(ram.left).stand; ++n) {
+            frame(0);
+        }
+        l = read_player(ram.left).stand;
+        r = read_player(ram.right).stand;
+        assert(R(screen) == MATCH);
+        tap(exits[i]);
+        assert(R(screen) == FRONT && !R(human_right));
+        tap(i & 1 ? KEY_LEFT : KEY_RIGHT);
+        launch();
+        assert(R(cpu_mask) == (i & 1 ? CPU_RIGHT : CPU_LEFT));
+        assert(read_player(ram.left).stand == l && read_player(ram.right).stand == r);
+        assert(!word_at(ram.demo_left));
+        exit_match();
+        printf("demo exit %u, retained %u/%u\n", exits[i], l, r);
+    }
+    assert(l || r);
+    tap(KEY_DOWN);
+    tap(KEY_DOWN);
+    launch();
+    assert(R(series) == STORY && !read_player(ram.left).stand && !read_player(ram.right).stand);
+    exit_match();
+    tap(KEY_DOWN);
+    tap(KEY_A);
+    tap(KEY_A);
+    tap(KEY_B);
+    tap(KEY_DOWN);
+    tap(KEY_RIGHT);
+    legs(CLASSIC, 1);
+    tap(KEY_UP);
+    tap(KEY_A);
+    tap(KEY_A);
+    tap(KEY_B);
+    tap(KEY_DOWN);
+    launch();
+    assert(!R(paired) && read_player(ram.left).stand == l && read_player(ram.right).stand == r);
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 6);
+    assert(argc == 6 || argc == 7);
     setbuf(stdout, NULL);
     prefix = argv[5];
     int cgb = !strcmp(argv[4], "cgb");
@@ -497,6 +696,36 @@ int main(int argc, char **argv) {
         cycles += GB_run(gb);
     }
     assert(ready);
+    if (argc == 7) {
+        frame(KEY_START);
+        assert(R(screen) == FRONT && !R(human_right));
+        if (!strcmp(argv[6], "cold") || !strcmp(argv[6], "warm")) {
+            standby(!strcmp(argv[6], "warm"));
+        } else if (!strcmp(argv[6], "session")) {
+            continuity();
+        } else if (!strcmp(argv[6], "double")) {
+            frame(0);
+            frame(KEY_RIGHT | KEY_START);
+            for (int i = 0; i < 150 && R(screen) == FADE; ++i) {
+                frame(0);
+            }
+            assert(R(screen) == MATCH && R(cpu_mask) == CPU_LEFT && R(human_right));
+            assert(!R(server) && read_ball(ram.ball).x == 56);
+            start_point();
+            side_help(1, 6);
+            unsigned before = ticks;
+            while (ticks == before) {
+                frame(KEY_LEFT | KEY_A);
+            }
+            assert(read_input(ram.in2).x == -1 && read_input(ram.in2).y == -1);
+        } else {
+            demo(atoi(argv[6]));
+        }
+        printf("%s %s misses=%u late=%u line=%u\n", argv[4], argv[6], misses, late, lines);
+        GB_free(gb);
+        GB_dealloc(gb);
+        return misses || late || lines > 10;
+    }
     tap(KEY_LEFT);
     assert(R(screen) == INTRO && !R(language));
     tap(KEY_RIGHT);
@@ -507,6 +736,8 @@ int main(int argc, char **argv) {
     tap(KEY_START);
     assert(R(screen) == FRONT);
     menu();
+    printf("%s maximum title objects per scanline=%u\n", argv[4], title_lines);
+    assert(title_lines && title_lines <= 10);
     story();
     assert(!channel[0] && !channel[1] && channel[2] && !channel[3]);
     format();

@@ -1,4 +1,4 @@
-/* Only the localized intro and continuous rally fixtures seed WRAM.
+/* Only the localized intro, extended exhibition and rally fixtures seed WRAM.
  * The language tour uses buttons. The markers in probe.h separate
  * LCD-off loading time from regular frames. GB_run counts 8 MHz units, so divide by two to
  * get T-cycles at normal speed. */
@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#define EXTRA_WATCHED(X) X(demo_left) X(human_right)
 #include "cartridge.h"
+#include "timing.h"
 #include "keys.h"
 #include "game.h"
 #include "front.h"
@@ -29,7 +31,7 @@ static uint64_t counter, lastv, begin, phys, span, peak, misses, active, steps, 
 static unsigned late_scroll, scroll_writes, max_delay, queued_beach;
 enum {
     LEFT_GAME,
-    CPU_DEMO,
+    CPU_EXHIBITION,
     SLOW_GAME,
     TITLE_SEQUENCE = 4,
     MUSIC_TEST,
@@ -118,6 +120,12 @@ static void check_selection(GB_gameboy_t *gb, unsigned selected) {
             if (active) {
                 tile = x == 5 || x == 14 ? TITLE_ARROW_TILE + 2 * (y & 1) + (x == 14)
                                          : TITLE_ACTIVE_TILE + 8 * (y & 1) + x - 6;
+                if (selected == PLAY_SOLO && R(human_right) &&
+                    (!R(language) || R(language) == 4) && x >= 7 && x <= 12) {
+                    const uint8_t *right = language_data(gb, UI_ACTIVE_MAP) + 20 + 2 * SIDE_COLUMNS;
+                    tile = right[(y & 1) * SIDE_COLUMNS + x - SIDE_X];
+                    assert(tile >= TITLE_LABEL_TILE);
+                }
             }
             unsigned attr = active ? 6 : front_attr[src];
             if (vram[dst] != tile || (GB_is_cgb_in_cgb_mode(gb) && vram[dst + 0x2000] != attr)) {
@@ -136,6 +144,7 @@ static void check_language(GB_gameboy_t *gb) {
     const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
     if (frame == 7 || frame == 11 || frame == 14) {
         assert(!R(language) && R(screen) == FRONT);
+        assert(R(human_right) == (frame != 7));
         check_selection(gb, 0);
     }
     if (frame == 32) {
@@ -503,6 +512,14 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         local = 0;
         break;
     case COURT_VISIBLE:
+        if (sequence == CPU_EXHIBITION) {
+            /* Preserve the original 9,399-refresh stress profile and
+             * score progression. tests/classic.c times the actual demo
+             * without touching the cartridge's RAM. */
+            uint8_t *w = GB_get_direct_access(gb, GB_DIRECT_ACCESS_RAM, NULL, NULL);
+            assert(R(cpu_mask) == CPU_BOTH && R16(demo_left) == DEMO_UPDATES);
+            memset(w + (ram.demo_left - w), 0, 2);
+        }
         if (sequence == CPU_RALLY || sequence == SOLO_RALLY) {
             /* Replay the old continuous rallies on the shipping ROM.
              * The menu no longer offers a scoreless game or a CPU slot.
@@ -613,7 +630,7 @@ static unsigned keys(void) {
             }
             return (n == 225 || n == 236) ? KEY_START : 0;
         }
-        /* Left, Right and Select must do nothing on the title. Navigate
+        /* Left and Right choose a side. Select must leave it alone. Navigate
          * to Language through the fourth entry, then test both wraps. */
         if (frame == 4 || frame == 28 || frame == 66) {
             return KEY_LEFT;
@@ -692,13 +709,13 @@ static unsigned keys(void) {
             return KEY_A;
         }
         switch (sequence) {
-        case CPU_DEMO:
+        case CPU_EXHIBITION:
         case SLOW_GAME:
             if (n == 15 || n == 30) {
                 return KEY_DOWN;
             }
             if (n == 23) {
-                return sequence == CPU_DEMO ? KEY_RIGHT : KEY_LEFT;
+                return sequence == CPU_EXHIBITION ? KEY_RIGHT : KEY_LEFT;
             }
             if (n == 27) {
                 return KEY_B;
@@ -733,7 +750,7 @@ static unsigned keys(void) {
             return 0;
         }
     }
-    if (sequence == CPU_DEMO || sequence == TITLE_SEQUENCE || sequence == MUSIC_TEST) {
+    if (sequence == CPU_EXHIBITION || sequence == TITLE_SEQUENCE || sequence == MUSIC_TEST) {
         return 0;
     }
     if (arranged && sequence == LEFT_GAME) {

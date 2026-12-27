@@ -13,6 +13,7 @@
 #include <gb/metasprites.h>
 #include "front.h"
 #include "game.h"
+#include "modes.h"
 #include "probe.h"
 #include "timing.h"
 #include "link.h"
@@ -99,14 +100,19 @@ void boot_screen(void) BANKED {
 /* Update both rows of the label and their color attributes before
  * the LCD reaches the new selection. The first menu row starts at 64. */
 static void draw_choice(uint8_t row, uint8_t selected) {
-    static const uint8_t active[] = {6, 6, 6, 6, 6, 6, 6, 6, 6, 6};
+    static const uint8_t active[SIDE_COLUMNS] = {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6};
     choice_tiles(row, selected);
     if (_cpu == CGB_TYPE) {
+        /* English and Spanish already name both players in the label.
+         * The other languages keep the label and add two small badges. */
+        uint8_t wide = row == PLAY_SOLO && language != 0 && language != 4;
+        uint8_t x = wide ? SIDE_X : 5;
         uint8_t y = 8 + row * 2;
         VBK_REG = 1;
         for (uint8_t i = 0; i < 2; ++i) {
-            const uint8_t *colors = selected ? active : front_attr + (y + i) * 20 + 5;
-            write_pairs((uint8_t *)(0x9805u + (uint16_t)(y + i) * 32u), colors, 5);
+            const uint8_t *colors = selected ? active : front_attr + (y + i) * 20 + x;
+            write_pairs((uint8_t *)(0x9800u + (uint16_t)(y + i) * 32u + x), colors,
+                        wide ? SIDE_COLUMNS / 2 : 5);
         }
         VBK_REG = 0;
     }
@@ -119,6 +125,8 @@ static void enable_input(void) {
 }
 static void show_title(uint8_t skip) {
     reset_display();
+    /* Side belongs to this visit, never to the saved settings. */
+    human_right = 0;
     page = skip ? FIRST_MENU_PAGE : 0;
     load_labels(skip);
     prepare_page(page);
@@ -199,6 +207,7 @@ void front_frame(void) BANKED {
             const uint8_t next = edge & J_DOWN ? (choice == SETTINGS ? PLAY_SOLO : choice + 1)
                                                : (choice ? choice - 1 : SETTINGS);
             idle = 0;
+            human_right = 0;
             /* The LCD reaches the top row first, even when wrapping. */
             if (choice < next) {
                 draw_choice(choice, 0);
@@ -213,13 +222,28 @@ void front_frame(void) BANKED {
             }
             return;
         }
+        uint8_t direction = edge & (J_LEFT | J_RIGHT);
+        if (choice == PLAY_SOLO && (direction == J_LEFT || direction == J_RIGHT)) {
+            idle = 0;
+            uint8_t right_side = direction == J_RIGHT;
+            if (human_right != right_side) {
+                human_right = right_side;
+                side_tiles();
+                if (effects && !(edge & (J_A | J_START))) {
+                    sample(S_PI);
+                }
+            }
+            if (!(edge & (J_A | J_START))) {
+                return;
+            }
+        }
         if (edge & (J_START | J_A)) {
             if (choice == SETTINGS || choice == PLAY_LINK) {
                 transition = choice == SETTINGS ? OPEN_OPTIONS : OPEN_LINK;
                 return;
             }
             play_mode = choice == PLAY_STORY ? STORY_PLAYER : SOLO;
-            fade_select(CPU_RIGHT);
+            fade_select(choice == PLAY_SOLO && human_right ? CPU_LEFT : CPU_RIGHT);
             return;
         }
         if (++idle >= TITLE_IDLE_REFRESHES) {

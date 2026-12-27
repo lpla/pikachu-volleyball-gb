@@ -23,11 +23,16 @@
 #include "front.h"
 
 uint8_t score1, score2, server, wait_ticks, slow, ended, finish, break_ticks;
-uint16_t match_seed;
+uint16_t match_seed, demo_left;
 static uint8_t match_id = 0;
 static uint32_t phase, rate;
 enum { HUD_CLEAN, UPDATE_SCORE, SHOW_END };
 static uint8_t hud_dirty;
+/* slow counts rate ticks left in the entire effect. slow_delay counts
+ * down to the next of its six physics steps. Both are set together at
+ * the point. Reading the same deadline in demo_frame avoids doing a
+ * remainder operation twice per tick on the SM83. */
+static uint8_t slow_delay;
 
 static void reset_clock(void) {
     phase = 0;
@@ -48,6 +53,25 @@ static uint8_t step_due(void) {
 static void start_music(void) {
     static const uint8_t tracks[MUSIC_COUNT] = {TRACK_PCM, TRACK_GB, TRACK_OFF};
     music(tracks[audio]);
+}
+
+/* The original keeps computerWhereToStandBy in the two player objects.
+ * Save the seat, not the current CPU's identity. A demo may change both
+ * seats. A human seat retains its value without using it. Take the snapshot
+ * at the next match boundary so a pause, a win and a manual exit all work.
+ * Story, Link and BOTH legs of a paired game use fresh, private players. */
+static void reset_players(uint8_t mask) {
+    static uint8_t classic_left, classic_right, remember;
+    if (remember) {
+        classic_left = left.stand;
+        classic_right = right.stand;
+    }
+    new_match(mask, match_seed); /* Reset everything, including both boldness draws. */
+    remember = series == CLASSIC && !paired && mask != HUMAN_PAIR;
+    if (remember) {
+        left.stand = classic_left;
+        right.stand = classic_right;
+    }
 }
 
 void start_match(uint8_t mask) BANKED {
@@ -71,7 +95,8 @@ void start_match(uint8_t mask) BANKED {
     human_right = mask == HUMAN_PAIR ? (play_mode == LINK_SECOND) ^ leg
                   : mask == CPU_BOTH ? leg
                                      : mask == CPU_LEFT;
-    new_match(mask, match_seed);
+    reset_players(mask);
+    demo_left = mask == CPU_BOTH ? DEMO_UPDATES : 0;
     ended = score1 = score2 = server = finish = pending = slow = break_ticks = 0;
     if (series == STORY) {
         story_opponent(round_index + 1);
@@ -151,6 +176,10 @@ static void prepare_serve(void) {
     }
 }
 
+static inline uint8_t slow_interval(void) {
+    return hz == 20 ? 4 : hz == 25 ? 5 : 6;
+}
+
 static void award_point(void) {
     /* A ball landing on your side scores for your opponent. An immediate bounce can change
      * velocity, so use the impact location saved in fx. */
@@ -167,7 +196,8 @@ static void award_point(void) {
         probe = MATCH_WON;
     } else {
         /* Six steps at five per second last 1.2 seconds at any game speed. */
-        slow = hz == 20 ? SLOW_STEPS * 4 : hz == 25 ? SLOW_STEPS * 5 : SLOW_STEPS * 6;
+        slow_delay = slow_interval();
+        slow = SLOW_STEPS * slow_delay;
     }
 }
 
@@ -205,10 +235,11 @@ static void play(void) {
         return;
     }
     if (slow) {
-        uint8_t interval = hz == 20 ? 4 : hz == 25 ? 5 : 6;
-        if (--slow % interval) {
+        --slow;
+        if (--slow_delay) {
             return;
         }
+        slow_delay = slow_interval();
         /* The last slow step already belongs to round(). Only the next
          * five ticks belong to afterEndOfRound(). Link transmits inputs,
          * not clocks, so both peers must keep the original six-byte gap
@@ -275,7 +306,10 @@ static void free_frame(void) {
         points(server, server ? score2 : score1);
         if (ended) {
             if (!paired) {
-                footer(server ? RIGHT_WINS : LEFT_WINS);
+                /* In solo Classic the title calls the human P1, even on
+                 * the right. Link and the demo still number the seats. */
+                uint8_t second = server ^ (cpu_mask == CPU_LEFT && series == CLASSIC);
+                footer(second ? RIGHT_WINS : LEFT_WINS);
             }
         }
         hud_dirty = ended ? SHOW_END : HUD_CLEAN;
@@ -360,6 +394,23 @@ static void link_frame(void) {
     }
 }
 
+/* PC 00403B05 decrements before dispatching the current phase. Its
+ * last update goes straight to the studio. Serve preparation and fades
+ * count. A slow-motion update takes 200 ms (00403B53), so the extra
+ * rate ticks used to wait for it must leave the countdown alone.
+ * Keeping this path separate also keeps the counter out of solo rallies. */
+static void demo_frame(void) {
+    if (!step_due()) {
+        free_frame();
+        return;
+    }
+    if (demo_left && (!slow || slow_delay == 1) && !--demo_left) {
+        boot_screen();
+        return;
+    }
+    play();
+}
+
 /* A near call from fixed ROM. The main loop keeps bank 1 selected. */
 void game_frame(void) {
     if (link_role) {
@@ -393,8 +444,12 @@ void game_frame(void) {
         }
         return;
     }
-    if (cpu_mask == CPU_BOTH && (edge & (J_B | J_A))) {
-        leave_modes();
+    if (cpu_mask == CPU_BOTH) {
+        if (edge & (J_B | J_A)) {
+            leave_modes();
+        } else {
+            demo_frame();
+        }
         return;
     }
     if (!wait_ticks && !break_ticks) {
@@ -410,7 +465,7 @@ void game_frame(void) {
      * still overlaps this frame. Only latch it for the NEXT step.
      * A held button already sampled by main must not cause another
      * smash. Link and pause return above and own their own controls. */
-    if (!(held & J_B) && cpu_mask != CPU_BOTH && !ended && !wait_ticks && !break_ticks) {
+    if (!(held & J_B) && !ended && !wait_ticks && !break_ticks) {
         pending |= joypad() & J_B;
     }
 }

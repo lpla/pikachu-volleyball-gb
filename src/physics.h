@@ -45,7 +45,7 @@ typedef struct {
     uint8_t touch; /* One hit per uninterrupted overlap. */
     uint8_t state, frame, delay;
     uint8_t bold;  /* computerBoldness, drawn from 0..4 on each serve. */
-    uint8_t stand; /* computerWhereToStandBy survives a serve. */
+    uint8_t stand; /* computerWhereToStandBy, retained by seat in Classic. */
     uint8_t ended, won;
 } Player;
 

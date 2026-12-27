@@ -25,9 +25,16 @@ speed. The game needs no save RAM or battery.
 
 ## Play
 
-Press **Start** to skip the intro, then **Start** again to play on the left
-against the computer. The first player to 15 points wins. Leave the title
-screen idle to watch a demo.
+Press **Start** to skip the intro. On the first title entry, press **←** or
+**→** to choose your side in Classic, then **A** or **Start** to play. You
+start on the left by default. The left side always serves first, so the
+computer opens if you choose the right. The first player to 15 points wins.
+In Two Legs you switch sides for the return match.
+
+Leave the title idle for a demo. It returns to the studio logo after 900
+game updates, including serve preparation and the pauses between points.
+Classic and the demo remember where each computer player prefers to wait
+until power-off. Story, Link and Two Legs start from neutral positions.
 
 **Try a spike from the left.** Jump with **A**, release it, then press **B**
 in the air. Hold **↓** and **→** together as you meet the ball.
@@ -150,7 +157,9 @@ Run `make input-check` with a built SameBoy tree to test quick taps,
 held buttons and repeated pauses on DMG, Pocket and Color. The longer
 `make input-sweep` checks the smash button at 64 positions within a refresh
 with and without contact bounce. It also checks that a long press triggers
-only once. The other cartridge checks run under `make check`.
+only once. Run `make classic-check` for the side selector, CPU memory and
+demo timing, and `make modes-check` for both formats across all languages.
+Run `make check` for the main regression suite.
 
 ## Credits
 

@@ -78,6 +78,7 @@ build/main.o build/match.o build/options.o build/front.o build/link.o: src/game.
 build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.h src/sound.h
 build/match.o build/options.o build/front.o: src/timing.h src/link.h
 build/match.o build/options.o build/lighting.o build/front.o: src/video.h
+build/pages.o build/front.o: src/modes.h
 build/pages.o: src/front.h src/video.h src/game.h src/physics.h
 build/match.o build/video.o build/sky.o build/front.o: src/sky.h
 build/link.o: src/link.h
@@ -90,7 +91,7 @@ build/%.o: src/%.c | build
 # Dual-mode DMG/CGB (-yc), MBC5 without battery (0x19), 128 banks.
 build/base.gb: $(OBJS) Makefile
 	$(LCC) -Wm-yc -Wm-yn"PIKAVOLLEY" -Wl-yt0x19 -Wl-yo128 -Wl-m -Wl-j -o $@ $(OBJS)
-build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin build/drums.bin tools/layout.mjs tools/pack.mjs
+build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin build/drums.bin tools/layout.mjs tools/pack.mjs tools/sides.mjs tools/pages.mjs tools/tiles.mjs tools/languages.mjs
 	node tools/pack.mjs
 
 # Desktop examples and reference tests.
@@ -123,7 +124,7 @@ build/sameboy: tests/sameboy.c src/game.h src/front.h $(OBSERVERS) build/art.h b
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/sameboy.c $(EMU_LIB)
 build/cable: tests/cable.c $(OBSERVERS) src/link.h src/game.h src/modes.h build/opening.h build/font.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/cable.c $(EMU_LIB)
-build/modes-test: tests/modes.c $(OBSERVERS) src/modes.h src/game.h build/font.inc | build
+build/modes-test: tests/modes.c $(OBSERVERS) src/modes.h src/game.h src/timing.h build/font.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/modes.c $(EMU_LIB)
 build/difficulty: tests/difficulty.c $(ENGINE) src/round.h src/timing.h | build
 	$(CC) $(HOST_CFLAGS) -o $@ tests/difficulty.c src/physics.c
@@ -142,6 +143,16 @@ modes-check: all difficulty build/modes-test build/cable
 
 build/title-test: tests/title.c $(OBSERVERS) src/game.h src/front.h build/opening.h build/opening.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/title.c $(EMU_LIB)
+# Every scenario starts with a new boot so its first RNG seed is reproducible.
+.PHONY: classic-check
+classic-check: all build/modes-test
+	@set -e; for model in dmg cgb; do \
+		for path in cold warm double 20 25 30 session; do \
+			build/modes-test build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" \
+				$$model build/classic-$$model $$path; \
+		done; \
+	done
+
 .PHONY: title-check endurance
 # Keep the longer return-path and GB soundtrack runs out of the quick checks.
 endurance: all build/title-test build/cable

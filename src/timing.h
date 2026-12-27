@@ -24,7 +24,9 @@ enum {
     END_SKIP_STEPS = 70,
     END_STEPS = 211,
     /* The reference menu waits 225 ticks at 25 Hz before starting a demo. */
-    TITLE_IDLE_REFRESHES = 538
+    TITLE_IDLE_REFRESHES = 538,
+    /* The PC court object's countdown starts at 0x384 (00403A65). */
+    DEMO_UPDATES = 900
 };
 
 #endif

@@ -108,6 +108,26 @@ settings. Its language row is the only place that calls
 `change_language()`. Link shares the font and cursor code, with a
 separate screen for selecting the clock owner and peer.
 
+The first row shares its current side with the match through `human_right`.
+Left and Right set an absolute side. Leaving the row or showing the title
+again resets it. [The packer](../tools/sides.mjs) finds duplicate patterns
+in the four unselected labels and uses the freed space for the reverse
+label or two badges. At runtime a direction change writes two rows of
+14 background tile IDs. The 25 objects in the rotating burst stay untouched.
+
+The PC game retains a waiting position in each player object. A new
+match resets both players, including the two new boldness draws.
+`reset_players` saves each seat's last `stand` before that reset and
+restores it only in single-leg Classic and the demo. This keeps both
+legs, Story opponents and cable peers independent of previous matches.
+
+The PC decrements its 900-update demo counter before dispatching the
+court phase. Serve preparation and the fade between points count too.
+The six slow-motion steps last 200 ms each. At 30 Hz, five intervening
+rate ticks for each step consume no demo time. Update 900 returns to
+the studio before the next physics step. The 538-refresh wait on the
+title uses the LCD clock and is independent of the selected speed.
+
 [The results screen](../src/modes.c) tracks two independent counters.
 `round_index` identifies the opponent and beach. `leg` distinguishes the
 first game from the return game. A side change preserves both scores.
@@ -530,6 +550,14 @@ also checks the scanline budget, audio channels and return to Classic.
 checks that P2 is listening for every data bit, compares both traces
 across the two games and checks the final draw. Frame timing on each
 system starts at its own VBlank.
+
+Run `make classic-check` to play both initial sides, check the return
+leg and compare two histories using only buttons. The second match in
+both histories starts with seed 24997 and boldness 3. Its two CSVs per
+model show why the return at step 56 changes. The test also checks all
+four manual exits from the demo and independently counts updates at
+all three speeds. Only the longer exhibition in `tests/sameboy.c`
+disables the countdown, before the first tick of that fixture.
 
 For a longer test, `make endurance` runs 240 returns to the title per
 model. It enters a match twice with each language and sound setting,
