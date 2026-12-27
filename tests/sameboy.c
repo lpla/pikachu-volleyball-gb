@@ -15,6 +15,7 @@
 #include "art.h"
 #include "opening.h"
 #include "opening.inc"
+#include "font.inc"
 
 static Cartridge ram;
 #define R(k) (*ram.k)
@@ -204,11 +205,26 @@ static void check_language(GB_gameboy_t *gb) {
             ++checks;
         }
     }
-    if (on_court && local == 230) {
+    if (on_court && local >= 228 && local <= 236) {
         assert(R(paused));
-        assert(!memcmp(vram + 0x1800 + 32 * 17, language_data(gb, UI_MESSAGES), 20));
-        picture("paused");
-        ++checks;
+        for (unsigned i = 0; i < 20; i++) {
+            assert(vram[0x1800 + 32 * 17 + i] == HUD + i);
+        }
+        /* Check the pattern itself, including both bytes of the last
+         * row, then check every letter again after resuming. */
+        const unsigned row = local >= 231 && local <= 233 ? 2 : 0;
+        assert(!memcmp(vram + 0x1000 + HUD * 16, pause_rows[target_language][row], 320));
+        if (local == 230 || local == 233) {
+            picture(row ? "tip" : "paused");
+        }
+        if (local == 230) {
+            ++checks;
+        }
+    }
+    if (on_court && local == 240) {
+        assert(!R(paused));
+        assert(
+            !memcmp(vram + 0x1000 + HUD * 16, language_data(gb, UI_ALPHABET), (BANNER - HUD) * 16));
     }
 }
 
@@ -592,6 +608,9 @@ static unsigned keys(void) {
     int n = local;
     if (sequence == LANGUAGE_TOUR) {
         if (on_court) {
+            if (n == 230 || n == 233) {
+                return n == 230 ? KEY_A : KEY_B;
+            }
             return (n == 225 || n == 236) ? KEY_START : 0;
         }
         /* Left, Right and Select must do nothing on the title. Navigate

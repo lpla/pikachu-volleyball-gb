@@ -6,6 +6,7 @@
 #include <gb/hblankcpy.h>
 #include <string.h>
 #include "front.h"
+#include "game.h"
 #include "language.h"
 #include "video.h"
 
@@ -31,9 +32,18 @@ void load_mark(void) {
 void load_labels(uint8_t show_menu) {
     uint8_t previous = CURRENT_BANK;
     SWITCH_ROM(UI_BANK);
-    set_bkg_data(128, 128, UI_COMMON);
     if (show_menu) {
+        /* Sample releases, never presses. A held START must stop at
+         * the title, but a second tap must be able to start a match.
+         * Poll between copies because LCD-off loads have no VBlank. */
+        set_bkg_data(128, 64, UI_COMMON);
+        held &= joypad();
+        set_bkg_data(192, 64, UI_COMMON + 64 * 16);
+        held &= joypad();
         set_bkg_tiles(0, 0, 20, 18, UI_MENU);
+        held &= joypad();
+    } else {
+        set_bkg_data(128, 128, UI_COMMON);
     }
     SWITCH_ROM(previous);
 }

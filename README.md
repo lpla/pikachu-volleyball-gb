@@ -43,6 +43,11 @@ in the air. Hold **↓** and **→** together as you meet the ball.
 | Start | Pause or resume. Skip the celebration after a match. |
 | Select | Leave a paused game, demo or link session |
 
+In a paused single-player match, **A** shows how to aim low. The arrow
+points toward the net, including after switching sides. Press **A** or
+**B** to close the tip, **Start** to play or **Select** to leave.
+In Link the pause strip shows only **Start** and **Select**.
+
 ### Options
 
 Use **↑ / ↓** on the title screen to highlight a game or **Options**.
@@ -140,6 +145,12 @@ symbols to `build/PikaVolley.sym`. To package the ROM for itch.io, see the
 
 With just a C11 compiler and Make, run `make rally` to follow a point in the
 terminal or `make unit` to try the [rules](tests/rules.c).
+
+Run `make input-check` with a built SameBoy tree to test quick taps,
+held buttons and repeated pauses on DMG, Pocket and Color. The longer
+`make input-sweep` checks the smash button at 64 positions within a refresh
+with and without contact bounce. It also checks that a long press triggers
+only once. The other cartridge checks run under `make check`.
 
 ## Credits
 

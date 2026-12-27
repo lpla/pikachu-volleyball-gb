@@ -32,6 +32,7 @@ void clear_marker(void);
 void field_screen(void);
 void banner(uint8_t id);
 void points(uint8_t side, uint8_t score);
+void pause_strip(const uint8_t *tiles);
 void footer(uint8_t id);
 void draw(void);
 #endif

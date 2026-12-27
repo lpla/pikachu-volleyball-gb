@@ -17,8 +17,9 @@ enum { MATCH_POINTS = 15, STORY_POINTS = 3 };
 /* Shared by the options strips, Link handshake and match soundtrack. */
 enum { PCM_AUDIO, GB_AUDIO, MUSIC_OFF, MUSIC_COUNT };
 
-/* main.c samples the buttons once per refresh. Keep short presses in pending until match.c
- * or link.c consumes them. */
+/* main.c takes the normal sample each refresh. During solo play, match.c
+ * also checks for a brief B press after drawing. Keep taps in pending until
+ * the next simulation step. Link owns its separate packet schedule. */
 extern uint8_t held, edge, pending, pad;
 extern uint8_t screen, play_mode, goal, hz, audio, effects, paused, cursor;
 extern uint16_t idle;

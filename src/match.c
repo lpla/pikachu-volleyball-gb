@@ -303,11 +303,18 @@ static void free_frame(void) {
     beach_step();
 }
 
+static uint8_t showing_tip;
+
 static void toggle_pause(void) {
     paused = !paused;
     hold_audio(paused);
     pending = 0;
-    footer(paused ? PAUSE_LABEL : CLEAR_FOOTER);
+    if (paused) {
+        showing_tip = 0;
+        show_pause(0);
+    } else {
+        footer(CLEAR_FOOTER);
+    }
 }
 
 static void link_frame(void) {
@@ -378,6 +385,12 @@ void game_frame(void) {
         return;
     }
     if (paused) {
+        /* Help is local to solo play. Never queue its A/B for the
+         * next simulation step. START and SELECT still work above. */
+        if ((edge & J_A) || (showing_tip && (edge & J_B))) {
+            showing_tip = !showing_tip;
+            show_pause(showing_tip);
+        }
         return;
     }
     if (cpu_mask == CPU_BOTH && (edge & (J_B | J_A))) {
@@ -391,5 +404,13 @@ void game_frame(void) {
         play();
     } else {
         free_frame();
+    }
+    /* The audio interrupt can move the main poll by a few scanlines.
+     * Sample B once more after rendering, while a one-refresh smash
+     * still overlaps this frame. Only latch it for the NEXT step.
+     * A held button already sampled by main must not cause another
+     * smash. Link and pause return above and own their own controls. */
+    if (!(held & J_B) && cpu_mask != CPU_BOTH && !ended && !wait_ticks && !break_ticks) {
+        pending |= joypad() & J_B;
     }
 }

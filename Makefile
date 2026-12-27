@@ -60,7 +60,7 @@ build/fonts.o: src/video.h src/physics.h build/font.inc src/modes.h build/art.h
 build/scenery.o: build/stages.inc
 
 # Each generator emits two files. Name a primary target for Make 3.81.
-build/labels.inc: tools/modes.mjs tools/mode-text.mjs tools/tiles.mjs tools/languages.mjs tools/font/glyphs.json | build
+build/labels.inc: tools/modes.mjs tools/pause.mjs tools/mode-text.mjs tools/tiles.mjs tools/languages.mjs tools/font/glyphs.json | build
 	node tools/modes.mjs
 build/font.inc: build/labels.inc
 	@test -s $@ || node tools/modes.mjs
@@ -78,7 +78,7 @@ build/main.o build/match.o build/options.o build/front.o build/link.o: src/game.
 build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.h src/sound.h
 build/match.o build/options.o build/front.o: src/timing.h src/link.h
 build/match.o build/options.o build/lighting.o build/front.o: src/video.h
-build/pages.o: src/front.h src/video.h
+build/pages.o: src/front.h src/video.h src/game.h src/physics.h
 build/match.o build/video.o build/sky.o build/front.o: src/sky.h
 build/link.o: src/link.h
 
@@ -119,12 +119,12 @@ reference: unit build/host build/host-fast build/flight.bin build/shots.bin buil
 	node tests/oracle.mjs "$(REF)"
 
 # Run the final ROM. The optional capture target records the same runs.
-build/sameboy: tests/sameboy.c src/game.h src/front.h $(OBSERVERS) build/art.h build/opening.h build/opening.inc | build
+build/sameboy: tests/sameboy.c src/game.h src/front.h $(OBSERVERS) build/art.h build/opening.h build/opening.inc build/font.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/sameboy.c $(EMU_LIB)
-build/cable: tests/cable.c $(OBSERVERS) src/link.h src/game.h src/modes.h | build
-	$(CC) $(EMU_CFLAGS) -o $@ tests/cable.c $(EMU_LIB)
-build/modes-test: tests/modes.c $(OBSERVERS) src/modes.h src/game.h | build
-	$(CC) $(EMU_CFLAGS) -o $@ tests/modes.c $(EMU_LIB)
+build/cable: tests/cable.c $(OBSERVERS) src/link.h src/game.h src/modes.h build/opening.h build/font.inc | build
+	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/cable.c $(EMU_LIB)
+build/modes-test: tests/modes.c $(OBSERVERS) src/modes.h src/game.h build/font.inc | build
+	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/modes.c $(EMU_LIB)
 build/difficulty: tests/difficulty.c $(ENGINE) src/round.h src/timing.h | build
 	$(CC) $(HOST_CFLAGS) -o $@ tests/difficulty.c src/physics.c
 
@@ -158,7 +158,36 @@ title-check: all build/title-test
 	@set -e; for model in dmg cgb; do \
 		build/title-test build/PikaVolley.gb build/base.noi "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" $$model; \
 	done
-check: title-check
+# Only normal key events and snapshots of the running cartridge.
+build/input-test: tests/input.c $(OBSERVERS) src/game.h build/font.inc | build
+	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/input.c $(EMU_LIB)
+.PHONY: input-check
+input-check: all build/input-test
+	@set -e; for model in dmg mgb cgb; do \
+		build/input-test $$model "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" >build/$$model-input.csv; \
+	done
+
+# Long test, kept separate so the default checks remain practical.
+.PHONY: input-sweep
+input-sweep: all build/input-test
+	@set -e; for model in dmg mgb cgb; do \
+		for test in sweep bounce; do \
+			build/input-test $$model "$(SAMEBOY)/build/bin/BootROMs/$${model}_boot.bin" --$$test >build/$$model-$$test.csv; \
+		done; \
+	done
+
+# Paused cable drop: no rally in either core, then restore both languages.
+.PHONY: disconnect-check
+disconnect-check: all build/cable
+	@set -e; boots="$(SAMEBOY)/build/bin/BootROMs"; for model in dmg cgb; do \
+		if [ "$$model" = dmg ]; then peer=cgb; else peer=dmg; fi; \
+		prefix="build/disconnect-$$model"; \
+		build/cable build/PikaVolley.gb build/base.noi "$$boots/$${model}_boot.bin" \
+			"$$boots/$${peer}_boot.bin" $$model $$peer 832 "$$prefix" --unplug-paused; \
+		cmp "$${prefix}1.trace" "$${prefix}2.trace"; \
+	done
+
+check: title-check input-check disconnect-check
 check capture: $(CHECK_DEPS) unit
 	node tests/tools.mjs
 	node tests/coast.mjs "$(REF)"

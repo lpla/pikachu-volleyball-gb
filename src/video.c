@@ -428,7 +428,28 @@ void field_screen(void) {
     light(0);
     SHOW_SPRITES;
 }
+/* Neither side can win while paused. Borrow only tiles 0..19 of
+ * the message alphabet, keeping the side marker at 21..24 intact.
+ * The strip is built off-screen before mapping it on the first pause
+ * frame. Switching to the tip only replaces the pattern bytes. */
+void pause_strip(const uint8_t *tiles) {
+    static const uint8_t cells[] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,
+                                    10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+    WRITE_PATTERNS(HUD, 20, tiles);
+    if (!footer_on) {
+        WRITE_ROW(0, 17, 20, cells);
+        footer_on = PAUSE_LABEL;
+    }
+}
+
 void footer(uint8_t id) {
+    /* A disconnected cable replaces the pause prompt directly. It
+     * needs the original letters just as much as the next rally. */
+    if (footer_on == PAUSE_LABEL) {
+        SWITCH_ROM(UI_BANK);
+        WRITE_PATTERNS(HUD, 20, UI_ALPHABET);
+        SWITCH_ROM(1);
+    }
     if (id == CLEAR_FOOTER) {
         if (footer_on) {
             WRITE_ROW(0, 17, 20, scene + 17 * 20);
@@ -436,7 +457,7 @@ void footer(uint8_t id) {
         }
         return;
     }
-    footer_on = 1;
+    footer_on = id;
     SWITCH_ROM(UI_BANK);
     WRITE_ROW(0, 17, 20, UI_MESSAGES + (id - 1) * 20);
     SWITCH_ROM(1);

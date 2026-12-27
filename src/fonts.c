@@ -24,3 +24,14 @@ void mark_score(void) BANKED {
         place_marker(you[language]);
     }
 }
+
+/* Keep the expanded patterns beside the other fonts in bank 123.
+ * On the return leg the net is to the left of the human player. */
+void show_pause(uint8_t tip) BANKED {
+    enum { SOLO_KEYS, LINK_KEYS, AIM_RIGHT, AIM_LEFT };
+    uint8_t row = cpu_mask == HUMAN_PAIR ? LINK_KEYS : SOLO_KEYS;
+    if (tip) {
+        row = human_right ? AIM_LEFT : AIM_RIGHT;
+    }
+    pause_strip(pause_rows[language][row]);
+}

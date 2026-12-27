@@ -8,6 +8,8 @@
 #include "cartridge.h"
 #include "link.h"
 #include "keys.h"
+#include "opening.h"
+#include "font.inc"
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
@@ -26,6 +28,7 @@ typedef struct {
 static Unit unit[2];
 static bool line, unplug, test_finish, two_legs, host_effects;
 static unsigned host_music;
+static bool unplug_paused, mixed;
 static unsigned bits, split;
 #define R(k) (*u->view.k)
 #define R16(k) word_at(u->view.k)
@@ -231,6 +234,11 @@ static unsigned keys(Unit *u, int side) {
         }
         return side ? KEY_LEFT : KEY_RIGHT;
     }
+    if (unplug_paused) {
+        /* Let the two clocks drift. Request a pause exactly once on
+         * the owner, then leave both controllers alone until timeout. */
+        return !side && u->connected == 700 ? KEY_START : 0;
+    }
     if (n == (side ? 940 : 860)) {
         return KEY_START;
     }
@@ -241,14 +249,19 @@ static unsigned keys(Unit *u, int side) {
            ((n % (side ? 83 : 91)) < 8 ? KEY_A : 0) | ((n % (side ? 27 : 33)) == 5 ? KEY_B : 0);
 }
 int main(int argc, char **argv) {
+    unplug_paused = argc == 10 && !strcmp(argv[9], "--unplug-paused");
+    /* An explicit second ROM and symbol map exercise compatibility
+     * with the previous release. Never use one build's WRAM addresses
+     * to inspect another. */
+    mixed = argc == 12 && !strcmp(argv[9], "--peer");
     bool gb_legs = argc == 10 && !strcmp(argv[9], "--gb-legs");
     two_legs = gb_legs || (argc == 10 && !strcmp(argv[9], "--legs"));
     test_finish = two_legs || (argc == 10 && !strcmp(argv[9], "--finish"));
     host_music = gb_legs ? GB_AUDIO : two_legs ? PCM_AUDIO : test_finish ? MUSIC_OFF : GB_AUDIO;
     host_effects = two_legs;
-    if (argc != 9 && !test_finish) {
+    if (argc != 9 && !test_finish && !unplug_paused && !mixed) {
         fprintf(stderr, "cable ROM NOI BOOT1 BOOT2 dmg|cgb dmg|cgb frame_limit prefix "
-                        "[--finish|--legs|--gb-legs]\n");
+                        "[--finish|--legs|--gb-legs|--peer ROM NOI|--unplug-paused]\n");
         return 2;
     }
     char path[512];
@@ -263,11 +276,12 @@ int main(int argc, char **argv) {
         GB_set_rgb_encode_callback(g, rgb);
         GB_set_vblank_callback(g, blank);
         GB_set_write_memory_callback(g, mark);
-        if (GB_load_boot_rom(g, argv[3 + i]) || GB_load_rom(g, argv[1])) {
+        const int cart = mixed && i ? 10 : 1;
+        if (GB_load_boot_rom(g, argv[3 + i]) || GB_load_rom(g, argv[cart])) {
             return 3;
         }
-        u->view =
-            inspect_cartridge(argv[2], GB_get_direct_access(g, GB_DIRECT_ACCESS_RAM, NULL, NULL));
+        u->view = inspect_cartridge(argv[cart + 1],
+                                    GB_get_direct_access(g, GB_DIRECT_ACCESS_RAM, NULL, NULL));
         snprintf(path, sizeof path, "%s%d.trace", argv[8], i + 1);
         u->out = fopen(path, "w");
         assert(u->out);
@@ -295,6 +309,15 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (!unplug && unit[0].connected >= limit && unit[0].ticks == unit[1].ticks) {
+                if (unplug_paused) {
+                    for (int player = 0; player < 2; player++) {
+                        Unit *p = &unit[player];
+                        const uint8_t *vram =
+                            GB_get_direct_access(p->gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
+                        assert(*p->view.paused && p->pause > 10);
+                        assert(!memcmp(vram + 0x1000, pause_rows[player][1], 320));
+                    }
+                }
                 unplug = true;
                 split = unit[0].frames;
             }
@@ -329,6 +352,15 @@ int main(int argc, char **argv) {
             }
         } else if (!u->pause || R(link_status) != DISCONNECTED || R(hz) != 30 || R(goal) != 15) {
             ok = 0;
+        }
+        if (unplug_paused) {
+            /* The disconnect replaces the pause strip directly. Check
+             * both the text map and all restored glyphs in each locale. */
+            const uint8_t *rom = GB_get_direct_access(u->gb, GB_DIRECT_ACCESS_ROM, NULL, NULL);
+            const uint8_t *vram = GB_get_direct_access(u->gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
+            const uint8_t *bank = rom + (LANGUAGE_BANK + i - 1) * 0x4000;
+            assert(!memcmp(vram + 0x1000, bank + (uintptr_t)UI_ALPHABET, 25 * 16));
+            assert(!memcmp(vram + 0x1800 + 17 * 32, bank + (uintptr_t)UI_MESSAGES + 4 * 20, 20));
         }
         fclose(u->out);
         GB_free(u->gb);

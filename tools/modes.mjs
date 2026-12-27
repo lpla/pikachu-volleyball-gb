@@ -1,6 +1,7 @@
 // Build fixed-width menu alphabets for both modes.
 // No font shaper or general-purpose text renderer runs during a rally.
 import { writeFileSync as write } from 'node:fs';
+import { pauseStrips } from './pause.mjs';
 import { words } from './mode-text.mjs';
 import { languages } from './languages.mjs';
 import { board, label, tile, textWidth } from './tiles.mjs';
@@ -68,6 +69,12 @@ const sides = words.you.map((text) => badge(text, false));
 fonts.push(
   'static const uint8_t progress[][64] = {' + progress + '};',
   'static const uint8_t you[][64] = {' + sides + '};',
+);
+
+fonts.push(
+  'static const uint8_t pause_rows[][4][320] = {' +
+    languages.map((lang) => '{' + pauseStrips(lang) + '}') +
+    '};',
 );
 
 write('build/labels.inc', labels.join('\n') + '\n');

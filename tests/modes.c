@@ -10,6 +10,7 @@
     X(round_index)                                                                                 \
     X(beach_id) X(human_total) X(opponent_total) X(held) X(leg) X(paired) X(two_legs) X(human_right)
 #include "cartridge.h"
+#include "font.inc"
 
 static Cartridge ram;
 #define R(k) (*ram.k)
@@ -354,6 +355,29 @@ static void story(void) {
     assert(R(screen) == FRONT && R(series) == CLASSIC && R(beach_id) == NOON);
 }
 
+/* The return leg swaps sides. Verify the direction in the actual tiles
+ * and keep the nearby player marker intact, even with Story's counter. */
+static void side_help(unsigned side, unsigned picture) {
+    const uint8_t *vram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
+    const uint8_t *font = vram + 0x1000;
+    uint8_t before[25 * 16];
+    memcpy(before, font, sizeof before);
+    tap(KEY_START);
+    assert(R(paused));
+    unsigned stopped = ticks;
+    assert(!memcmp(font, pause_rows[R(language)][0], 320));
+    tap(KEY_A);
+    assert(!memcmp(font, pause_rows[R(language)][2 + side], 320));
+    assert(!memcmp(font + 320, before + 320, sizeof before - 320));
+    capture("aim", picture);
+    tap(KEY_B);
+    assert(!memcmp(font, pause_rows[R(language)][0], 320));
+    assert(ticks == stopped);
+    tap(KEY_START);
+    assert(!R(paused));
+    assert(!memcmp(font, before, sizeof before));
+}
+
 /* A missed serve is a legal point. Run to the net on both sides
  * to finish a pair by sending buttons alone. */
 static void legs(unsigned story_game) {
@@ -373,6 +397,7 @@ static void legs(unsigned story_game) {
         start_point();
         wait_frames(2);
         capture("serve", story_game * 2 + i);
+        side_help(i, story_game * 2 + i);
         for (unsigned t = 0; t < 18000 && !R(ended); ++t) {
             frame(i ? KEY_LEFT : KEY_RIGHT);
         }

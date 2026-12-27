@@ -122,7 +122,13 @@ static void show_title(uint8_t skip) {
     page = skip ? FIRST_MENU_PAGE : 0;
     load_labels(skip);
     prepare_page(page);
+    if (skip) {
+        held &= joypad();
+    }
     finish_page();
+    if (skip) {
+        held &= joypad();
+    }
     /* The 25 objects stay put until the next screen. Only their pixels
      * change. DMA stays off, as it does for the other menu screens. */
     memcpy((void *)_OAMRAM, burst_oam, sizeof(burst_oam));
@@ -135,6 +141,7 @@ static void show_title(uint8_t skip) {
     }
     shade(skip ? 16 : 0, 0);
     if (skip) {
+        held &= joypad();
         enable_input();
         draw_choice(choice, 1);
     } else {

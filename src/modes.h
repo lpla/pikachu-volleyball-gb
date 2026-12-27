@@ -21,5 +21,6 @@ void set_scene(void) BANKED;
 void load_header(uint8_t beach) BANKED;
 void load_font(void) BANKED;
 void mark_score(void) BANKED;
+void show_pause(uint8_t tip) BANKED;
 #endif
 #endif
