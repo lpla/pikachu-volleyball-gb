@@ -3,7 +3,7 @@
 An unofficial port of the 1997 Windows game [Pikachu Volleyball](https://gorisanson.github.io/pikachu-volleyball/en/)
 for **Game Boy** and **Game Boy Color**.
 
-**[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [Play in your browser](https://pacofonix.itch.io/pikachu-volleyball-gb) · [Controls](#play) · [Languages](#choose-a-language) · [Build](#build) · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
+**[Download PikaVolley.gb](https://github.com/lpla/pikachu-volleyball-gb/releases/latest/download/PikaVolley.gb)** · [Play in your browser](https://pacofonix.itch.io/pikachu-volleyball-gb) · [Controls](#play) · [Languages](#choose-a-language) · [Build](#build) · [Changes](CHANGELOG.md) · [Releases](https://github.com/lpla/pikachu-volleyball-gb/releases)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/rally.png">

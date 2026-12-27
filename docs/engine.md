@@ -309,9 +309,28 @@ changes and early sprite uploads after returning from other screens.
 [Each language](../tools/languages.mjs) has a [bank](../tools/layout.mjs)
 with the same layout. Changing language selects a different bank. For
 example, `UI_MESSAGES` always points to five rows of 20 tile IDs. The court
-loads up to 25 distinct text tiles once, so displaying a pause message
-costs the same in Japanese and English. The language stays on the local
+uses up to 25 different text tiles. The language stays on the local
 console and never enters the link protocol.
+
+[Pause controls](../tools/pause.mjs) use a complete 20-tile strip.
+During pause the score cannot change, so the strip temporarily borrows
+slots 0–19. The side marker at 21–24 stays available. Before clearing the
+strip or reporting a disconnect, [video.c](../src/video.c) restores the
+alphabet. A and B on the solo help page do not feed a future jump or hit.
+
+The audio interrupt can move the input poll relative to the LCD. In
+solo rallies a second B sample after rendering closes the gap for a tap
+near the end of a refresh. It only records a pending edge for the next
+step if B was up at the main poll. Link uses the exchanged inputs alone.
+[The timing sweep](../tests/input.c) offsets a short press across the
+refresh and also holds B across multiple polls.
+
+[The Latin title font](../tools/sport.mjs) stores five bits per row.
+The advance changes with label length, while each stem stays in the same
+columns from top to bottom. [The asset tests](../tests/tools.mjs) read
+the packed active and resting glyphs separately. The settings and Link
+pages use eight-pixel side margins. Row 135 holds the Spanish accent,
+row 142 is the baseline and row 143 remains clear under the lettering.
 
 ### Streaming PCM
 
