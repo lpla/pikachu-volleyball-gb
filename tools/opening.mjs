@@ -6,7 +6,6 @@ import {
   rect,
   copy,
   label,
-  textWidth,
   lineOfText,
   tile,
   bank,
@@ -14,6 +13,7 @@ import {
   pal,
   fade,
 } from './tiles.mjs';
+import { button, latin } from './sport.mjs';
 import { menuColors } from './palettes.mjs';
 import { TITLE_PAGES } from './layout.mjs';
 
@@ -154,8 +154,9 @@ export function opening(reduce, { data }, lang) {
       copy(line, title, x, y, 4);
     } else {
       const text = choices[which];
-      const tx = (wide - textWidth(text)) >> 1;
-      const type = lineOfText(text, 0, 4);
+      const type = latin(lang) ? button(text) : lineOfText(text, 0, 4);
+      const tx = (wide - type[0].length) >> 1;
+      if (tx < (big ? 6 : 0)) throw Error('Title button overflow ' + text);
       const shadow = type.map((row) => row.map((c) => (c === 0 ? (big ? 3 : 2) : 4)));
       copy(line, shadow, tx + 1, 5, 4);
       copy(line, type, tx, 4, 4);

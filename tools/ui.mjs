@@ -1,19 +1,20 @@
 // The menu and the court can use different alphabets. Pack only the glyphs
 // visible on each screen. All strings turn into tile IDs at build time.
+import { headline, latin } from './sport.mjs';
 import { gameStart } from './japanese.mjs';
 import { bannerText } from './lettering.mjs';
 import { board, put, rect, copy, label, textWidth, tile, bank, index } from './tiles.mjs';
 
-function row(text, width, set, centered = false) {
+function row(text, width, set, centered = false, bottom = false) {
   const b = board(width * 8, 8, 3);
   if (width === 10 && text.length > width && textWidth(text) <= width * 8) {
-    label(b, 0, 0, text, 0, 6);
+    label(b, 0, 0, text, 0, 6, bottom);
     return index(b, set);
   }
   if ([...text].length > width) throw Error('Text too long: ' + text);
   const x = centered ? 4 * (width - text.length) : 0;
   // Keep the text aligned to the tile grid so adjacent strings share glyphs.
-  label(b, x & ~7, 0, text);
+  label(b, x & ~7, 0, text, 0, 8, bottom);
   return index(b, set);
 }
 
@@ -69,6 +70,9 @@ export function buildInterface(reduce, lang, shared) {
   // Settings and cable setup share artwork but have separate maps,
   // headings and button hints. Both fit in the same tile alphabet.
   const link = board(160, 144, 3);
+  // Reserve the first scanline for accents in Spanish, even when a
+  // setting toggles to a value without one. The cursor stays level.
+  const accents = lang.code === 'es';
   function centered(canvas, y, text, color = 0, step = 6) {
     const x = (160 - textWidth(text, step)) >> 1;
     if (x < 0) throw Error('Line too wide ' + text);
@@ -92,24 +96,36 @@ export function buildInterface(reduce, lang, shared) {
     [title, lang.options, lang.change],
     [link, lang.link, lang.play],
   ]) {
-    centered(page, 4, heading, 0, 8);
+    if (latin(lang)) {
+      // An eight-pixel advance keeps both headings upright and lets
+      // repeated letters reuse patterns in the two settings pages.
+      const strip = headline(heading, 4, 8);
+      if (strip[0].length > 96) throw Error('Heading touches artwork ' + heading);
+      copy(page, strip, (160 - strip[0].length) >> 1, 4, 4);
+    } else centered(page, 4, heading, 0, 8);
     rect(page, 28, 15, 98, 1, 2);
-    rect(page, 0, 136, 160, 8, 2);
-    label(page, 6, 136, 'B ' + lang.back, 0, 6);
+    // Latin labels share a baseline at 142. Leave one scanline of
+    // background below it and one for the acute accent above the I.
+    const inset = latin(lang) ? 8 : 6;
+    const top = latin(lang) ? 135 : 136;
+    rect(page, 0, top, 160, 144 - top, 2);
+    label(page, inset, top, 'B ' + lang.back, 0, 6, latin(lang));
+    // The advance includes one trailing spacer on Latin text.
     const hint = 'A ' + action;
-    label(page, 154 - textWidth(hint), 136, hint, 0, 6);
+    const end = 160 - inset + Number(latin(lang));
+    label(page, end - textWidth(hint), top, hint, 0, 6, latin(lang));
   }
   rect(attr, 0, 4, 2, 9, 4);
   rect(attr, 10, 4, 10, 9, 5);
   lang.rows.forEach((text, i) => {
     if (textWidth(text) > 60) throw Error('Row too wide ' + text);
-    label(title, 18, 32 + 16 * i, text, 0, 6);
+    label(title, 18, 32 + 16 * i, text, 0, 6, accents);
   });
   // Two lines fit between the last setting (96..103) and the button hints (136..143).
   centered(title, 111, 'GB PORT 2026', 1);
   centered(title, 121, 'Leopoldo Pla @lpla', 1);
   // The only choice here is which console supplies the clock.
-  lang.roles.forEach((text, i) => centered(link, 32 + 24 * i, text, 0, 8));
+  lang.roles.forEach((text, i) => centered(link, 32 + Number(accents) + 24 * i, text, 0, 8));
   lang.peer.forEach((text, i) => centered(link, 88 + 16 * i, text, 1));
   rect(attr, 0, 17, 20, 1, 3);
   shared.data('settings_attr', attr);
@@ -128,12 +144,14 @@ export function buildInterface(reduce, lang, shared) {
     lang.name,
     '>',
     ' ',
-  ].map((text) => row(text, 10, set));
+  ].map((text) => row(text, 10, set, false, accents));
   const linkMap = index(link, set);
+  if (latin(lang) && set.tiles.length !== (lang.code === 'en' ? 162 : 181))
+    throw Error('Review settings copy time for ' + lang.code + ' ' + set.tiles.length);
   if (set.tiles.length > 255)
     throw Error('Options tile overflow ' + lang.code + ' ' + set.tiles.length);
   const hud = bank(),
-    messages = lang.footer.map((text) => row(text, 20, hud, true));
+    messages = lang.footer.map((text) => row(text, 20, hud, true, accents));
   if (
     messages
       .slice(0, 3)

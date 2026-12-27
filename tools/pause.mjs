@@ -13,10 +13,11 @@ const caps = {
   L: [4, 4, 4, 4, 7],
   C: [7, 4, 4, 4, 7],
 };
-function key(name) {
+function key(name, height) {
   const width = name.length * 4 + 5;
-  const pattern = board(width, 8, 0);
-  for (const x of [0, width - 1]) for (const y of [0, 7]) put(pattern, x, y, 3);
+  const pattern = board(width, 8, 3);
+  rect(pattern, 0, 0, width, height, 0);
+  for (const x of [0, width - 1]) for (const y of [0, height - 1]) put(pattern, x, y, 3);
   [...name].forEach((letter, i) => {
     caps[letter].forEach((bits, y) => {
       for (let x = 0; x < 3; x++) {
@@ -44,13 +45,15 @@ function arrow(left) {
   }
   return a;
 }
-function strip(...groups) {
+function strip(trailing, ...groups) {
   const b = board(160, 8, 3);
   const sum = (parts) => parts.reduce((w, p) => w + p[0].length, 0) + 2 * (parts.length - 1);
   const room = 160 - groups.reduce((w, g) => w + sum(g), 0);
   const space = Math.floor(room / groups.length);
   if (space < 4) throw Error('Pause prompts need more space');
-  let x = Math.floor((room - space * (groups.length - 1)) / 2);
+  // Text advances by six columns for five ink pixels. The spacer
+  // after the final word counts toward the right margin.
+  let x = Math.floor((room + trailing - space * (groups.length - 1)) / 2);
   for (const group of groups) {
     for (const pattern of group) {
       pattern.forEach((row, y) => row.forEach((v, i) => put(b, x + i, y, v)));
@@ -60,15 +63,25 @@ function strip(...groups) {
   }
   return '{' + Array.from({ length: 20 }, (_, i) => tile(b, 8 * i, 0)) + '}';
 }
-export function pauseStrips({ pause }) {
+export function pauseStrips({ pause, code }) {
+  // The key outline spans the same scanlines as the adjacent letters.
+  // Keep the eighth line clear under Latin text, as under the arrows.
+  const latin = code === 'es' || code === 'en';
+  const cap = (name) => key(name, latin ? 7 : 8);
+  const trailing = latin ? 1 : 0;
   const [resume, exit, smash, release] = pause;
   const actions = [
-    [key('START'), text(resume)],
-    [key('SELECT'), text(exit)],
+    [cap('START'), text(resume)],
+    [cap('SELECT'), text(exit)],
   ];
   const tip = (left) =>
-    strip([text(smash)], [text(release), key('A')], [key('B'), text('+'), arrow(left)]);
+    strip(0, [text(smash)], [text(release), cap('A')], [cap('B'), text('+'), arrow(left)]);
   // See show_pause in fonts.c. In Link, keep exchanging the regular
   // inputs, so there is no help key to accidentally send to the peer.
-  return [strip(...actions, [key('A'), text('?')]), strip(...actions), tip(false), tip(true)];
+  return [
+    strip(trailing, ...actions, [cap('A'), text('?')]),
+    strip(trailing, ...actions),
+    tip(false),
+    tip(true),
+  ];
 }

@@ -91,7 +91,7 @@ build/%.o: src/%.c | build
 # Dual-mode DMG/CGB (-yc), MBC5 without battery (0x19), 128 banks.
 build/base.gb: $(OBJS) Makefile
 	$(LCC) -Wm-yc -Wm-yn"PIKAVOLLEY" -Wl-yt0x19 -Wl-yo128 -Wl-m -Wl-j -o $@ $(OBJS)
-build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin build/drums.bin tools/layout.mjs tools/pack.mjs tools/sides.mjs tools/pages.mjs tools/tiles.mjs tools/languages.mjs
+build/PikaVolley.gb: build/base.gb build/shots.bin build/flight.bin build/audio.bin build/opening.bin build/drums.bin tools/layout.mjs tools/pack.mjs tools/sides.mjs tools/sport.mjs tools/pages.mjs tools/tiles.mjs tools/languages.mjs
 	node tools/pack.mjs
 
 # Desktop examples and reference tests.

@@ -6,6 +6,8 @@ import { encodeWave } from '../tools/pcm.mjs';
 import { readFileSync } from 'node:fs';
 import { readPage, offsets } from '../tools/pages.mjs';
 import { effect } from './samples.mjs';
+import { button, headline, latin } from '../tools/sport.mjs';
+import { pauseStrips } from '../tools/pause.mjs';
 import { languages } from '../tools/languages.mjs';
 import { BANK_BYTES, TITLE_PAGES, REGIONS, PACKET_BYTES } from '../tools/layout.mjs';
 
@@ -133,10 +135,65 @@ const jp = languages.findIndex((lang) => lang.code === 'ja');
 const expected = Array.from({ length: TITLE_PAGES }, (_, f) =>
   outline(burst(readPage(title, jp, f))),
 );
+// Compare the packed button states, not just the two generator inputs.
+// The selected field is in VRAM as 8x2 tiles. The resting field shares
+// its patterns with the rest of the 20-column title screen.
+function checkLatinMenu(base, lang) {
+  const packed = title.subarray(base);
+  function mapped(map, patterns, x, y, first = 0) {
+    const id = packed[map + (y >> 3) * 20 + (x >> 3)] - first;
+    assert(id >= 0);
+    return pixel(packed.subarray(patterns), 1, x & 7, id * 8 + (y & 7));
+  }
+
+  for (const [i, text] of [...lang.players, lang.story, lang.options].entries()) {
+    const active = packed.subarray(offsets.selected + 256 * i);
+    const ink = button(text);
+    const left = (64 - ink[0].length) >> 1;
+    for (let y = 0; y < 8; ++y) {
+      for (let x = 0; x < 64; ++x) {
+        const expected = ink[y][x - left] === 0;
+        const quiet = mapped(offsets.menu, offsets.common, 48 + x, 68 + 16 * i + y, 128);
+        assert.equal(quiet === 0, expected, 'resting ' + text);
+        assert.equal(pixel(active, 8, x, 4 + y) === 0, expected, 'active ' + text);
+      }
+    }
+  }
+
+  // At both advances the middle rows of a straight stem must
+  // occupy fixed columns. A shear can otherwise affect both states.
+  for (const pitch of [6, 7, 8]) {
+    const stem = headline('I', 4, pitch);
+    for (const row of stem.slice(2, 6)) assert.deepEqual(row, stem[1]);
+  }
+
+  for (const map of [offsets.settingsMap, offsets.linkMap]) {
+    const ink = (x, y) => mapped(map, offsets.settings, x, y) === 0;
+    const columns = [];
+    for (let x = 0; x < 160; ++x) {
+      assert(!ink(x, 143));
+      if ([135, 136, 137, 138, 139, 140, 141, 142].some((y) => ink(x, y))) columns.push(x);
+    }
+    assert.equal(columns[0], 8);
+    assert.equal(columns.at(-1), 151);
+  }
+  for (const strip of pauseStrips(lang)) {
+    const bytes = JSON.parse('[' + strip.slice(1, -1) + ']');
+    assert.equal(bytes.length, 20 * 16);
+    const ink = [];
+    for (let x = 0; x < 160; ++x) {
+      assert.equal(pixel(bytes, 20, x, 7), 3);
+      if ([0, 1, 2, 3, 4, 5, 6].some((y) => pixel(bytes, 20, x, y) === 0)) ink.push(x);
+    }
+    assert(Math.abs(ink[0] - (159 - ink.at(-1))) <= 1, 'pause strip alignment');
+  }
+}
+
 const logos = new Set();
 for (const [id, lang] of languages.entries()) {
   const base = id * BANK_BYTES;
   checkStamp(base);
+  if (latin(lang)) checkLatinMenu(base, lang);
   // Rebuild every size using only the blocks that the live renderer
   // uploads, then compare the result with the full packed frame.
   const banner = Buffer.alloc(256);

@@ -5,7 +5,8 @@ import { strict as assert } from 'node:assert';
 import { BANK_BYTES, REGIONS } from './layout.mjs';
 import { offsets } from './pages.mjs';
 import { languages } from './languages.mjs';
-import { board, label, put, textWidth, tile } from './tiles.mjs';
+import { button } from './sport.mjs';
+import { board, copy, put, tile } from './tiles.mjs';
 
 const glyphs = {
   1: [2, 6, 2, 2, 7],
@@ -55,15 +56,18 @@ function storePatterns(bank, menu, extra) {
 }
 
 // Reversing whole tiles would move the text four pixels off center.
-// Reuse the six-pixel pitch and one-pixel shadow from opening.mjs.
+// Reuse the seven-pixel pitch and one-pixel shadow from opening.mjs.
 // Check the normal order against the imported glyphs before packing.
 function words(text) {
   const panel = board(48, 16, 1);
   panel[0].fill(0);
   panel[15].fill(2);
-  const x = (48 - textWidth(text)) >> 1;
-  label(panel, x + 1, 5, text, 3, 6);
-  label(panel, x, 4, text, 0, 6);
+  const type = button(text);
+  const x = (48 - type[0].length) >> 1;
+  if (x < 1) throw Error('Classic label overflow ' + text);
+  const shadow = type.map((r) => r.map((ink) => (ink === 0 ? 3 : 4)));
+  copy(panel, shadow, x + 1, 5, 4);
+  copy(panel, type, x, 4, 4);
   return [0, 8].flatMap((y) => Array.from({ length: 6 }, (_, i) => tile(panel, i * 8, y)));
 }
 

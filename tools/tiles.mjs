@@ -85,13 +85,16 @@ Object.assign(font, {
 export function textWidth(text, step = 6) {
   return [...text].reduce((n, c) => n + (wide[c] ? 8 : step), 0);
 }
-function label(a, x, y, text, c = 0, step = 8) {
+// An eight-row cell can also hold accents. Align to its last scanline
+// when adjacent fields mix seven- and eight-row capitals.
+function label(a, x, y, text, c = 0, step = 8, bottom = false) {
   for (const ch of text) {
     const rows = wide[ch] ? Buffer.from(wide[ch], 'hex') : font[ch];
     if (!rows) throw Error('Missing glyph ' + ch);
     const width = wide[ch] ? 8 : 5;
+    const top = bottom ? y + 8 - rows.length : y;
     rows.forEach((bits, j) => {
-      for (let i = 0; i < width; ++i) if (bits & (1 << (width - 1 - i))) put(a, x + i, y + j, c);
+      for (let i = 0; i < width; ++i) if (bits & (1 << (width - 1 - i))) put(a, x + i, top + j, c);
     });
     x += width === 8 ? 8 : step;
   }
