@@ -28,7 +28,8 @@ typedef struct {
 static Unit unit[2];
 static bool line, unplug, test_finish, two_legs, host_effects;
 static unsigned host_music;
-static bool unplug_paused, mixed;
+static bool unplug_paused, unplug_on_serve, mixed;
+static unsigned served;
 static unsigned bits, split;
 #define R(k) (*u->view.k)
 #define R16(k) word_at(u->view.k)
@@ -146,6 +147,7 @@ static bool mark(GB_gameboy_t *gb, uint16_t addr, uint8_t val) {
         fprintf(u->out, "N 0 %d\n", R16(match_seed));
         break;
     case NEXT_SERVE:
+        ++served;
         fprintf(u->out, "S %u\n", R(server));
         break;
     case MATCH_WON:
@@ -234,6 +236,9 @@ static unsigned keys(Unit *u, int side) {
         }
         return side ? KEY_LEFT : KEY_RIGHT;
     }
+    if (unplug_on_serve) {
+        return 0;
+    }
     if (unplug_paused) {
         /* Let the two clocks drift. Request a pause exactly once on
          * the owner, then leave both controllers alone until timeout. */
@@ -249,6 +254,7 @@ static unsigned keys(Unit *u, int side) {
            ((n % (side ? 83 : 91)) < 8 ? KEY_A : 0) | ((n % (side ? 27 : 33)) == 5 ? KEY_B : 0);
 }
 int main(int argc, char **argv) {
+    unplug_on_serve = argc == 10 && !strcmp(argv[9], "--unplug-on-serve");
     unplug_paused = argc == 10 && !strcmp(argv[9], "--unplug-paused");
     /* An explicit second ROM and symbol map exercise compatibility
      * with the previous release. Never use one build's WRAM addresses
@@ -259,9 +265,10 @@ int main(int argc, char **argv) {
     test_finish = two_legs || (argc == 10 && !strcmp(argv[9], "--finish"));
     host_music = gb_legs ? GB_AUDIO : two_legs ? PCM_AUDIO : test_finish ? MUSIC_OFF : GB_AUDIO;
     host_effects = two_legs;
-    if (argc != 9 && !test_finish && !unplug_paused && !mixed) {
-        fprintf(stderr, "cable ROM NOI BOOT1 BOOT2 dmg|cgb dmg|cgb frame_limit prefix "
-                        "[--finish|--legs|--gb-legs|--peer ROM NOI|--unplug-paused]\n");
+    if (argc != 9 && !test_finish && !unplug_paused && !unplug_on_serve && !mixed) {
+        fprintf(stderr,
+                "cable ROM NOI BOOT1 BOOT2 dmg|cgb dmg|cgb frame_limit prefix "
+                "[--finish|--legs|--gb-legs|--peer ROM NOI|--unplug-paused|--unplug-on-serve]\n");
         return 2;
     }
     char path[512];
@@ -308,7 +315,10 @@ int main(int argc, char **argv) {
             if (test_finish) {
                 continue;
             }
-            if (!unplug && unit[0].connected >= limit && unit[0].ticks == unit[1].ticks) {
+            /* Both ends have finished fading to black. Without another
+             * exchange neither will reach the first fade-in tick. */
+            bool drop = unplug_on_serve ? served == 2 : unit[0].connected >= limit;
+            if (!unplug && drop && unit[0].ticks == unit[1].ticks) {
                 if (unplug_paused) {
                     for (int player = 0; player < 2; player++) {
                         Unit *p = &unit[player];
@@ -326,7 +336,8 @@ int main(int argc, char **argv) {
             }
         }
     }
-    int ok = unit[0].ticks == unit[1].ticks && unit[0].ticks > 100;
+    int ok = unit[0].ticks == unit[1].ticks &&
+             (unplug_on_serve ? served == 2 && unit[0].ticks > 0 : unit[0].ticks > 100);
     for (int i = 0; i < 2; i++) {
         Unit *u = &unit[i];
         assert(R(language) == i);
@@ -350,12 +361,15 @@ int main(int argc, char **argv) {
                 R(hz) != (i ? 25 : 30)) {
                 ok = 0;
             }
+        } else if (unplug_on_serve) {
+            assert(served == 2 && !R(paused) && R(link_status) == DISCONNECTED);
+            assert(R(score1) + R(score2) == 1 && R(wait_ticks) && R(hz) == 30 && R(goal) == 15);
         } else if (!u->pause || R(link_status) != DISCONNECTED || R(hz) != 30 || R(goal) != 15) {
             ok = 0;
         }
-        if (unplug_paused) {
-            /* The disconnect replaces the pause strip directly. Check
-             * both the text map and all restored glyphs in each locale. */
+        if (unplug_paused || unplug_on_serve) {
+            /* Check the actual pixels, the text map and the restored alphabet. */
+            assert(footer_visible(u->pixels));
             const uint8_t *rom = GB_get_direct_access(u->gb, GB_DIRECT_ACCESS_ROM, NULL, NULL);
             const uint8_t *vram = GB_get_direct_access(u->gb, GB_DIRECT_ACCESS_VRAM, NULL, NULL);
             const uint8_t *bank = rom + (LANGUAGE_BANK + i - 1) * 0x4000;

@@ -5,6 +5,7 @@
  * builds. Resolve symbols from base.noi into read-only WRAM views. The continuous
  * rally fixture in sameboy.c uses separate writable access before the first tick. */
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,18 @@ static Cartridge inspect_cartridge(const char *symbols, const uint8_t *ram) {
     return view;
 }
 #undef WATCHED
+
+/* The last eight lines display pause controls and Link status. Inspect the
+ * LCD output as well as VRAM. A fade can hide perfectly valid glyphs. */
+static inline bool footer_visible(const uint32_t *pixels) {
+    const uint32_t *row = pixels + 136 * 160;
+    for (unsigned i = 1; i < 8 * 160; ++i) {
+        if (row[i] != row[0]) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* The SM83 stores the low byte first. Read fields explicitly so host padding, alignment
  * and byte order cannot change the result. physics.c checks the sizes when building the

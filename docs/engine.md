@@ -318,6 +318,14 @@ slots 0–19. The side marker at 21–24 stays available. Before clearing the
 strip or reporting a disconnect, [video.c](../src/video.c) restores the
 alphabet. A and B on the solo help page do not feed a future jump or hit.
 
+A pause also stops the court fade. If the fade has reached black, the
+tile map can contain the right message while every pixel on the LCD
+has the same shade. [lighting.c](../src/lighting.c) keeps the last fade
+level in one byte. Pausing or losing the link temporarily displays the
+court at full brightness. Resuming restores the saved level before the
+next game update. The pause and cable tests check the bottom eight lines
+of the LCD as well as the tiles in video memory.
+
 The audio interrupt can move the input poll relative to the LCD. In
 solo rallies a second B sample after rendering closes the gap for a tap
 near the end of a refresh. It only records a pending edge for the next

@@ -342,6 +342,7 @@ static uint8_t showing_tip;
 static void toggle_pause(void) {
     paused = !paused;
     hold_audio(paused);
+    message_light(paused);
     pending = 0;
     if (paused) {
         showing_tip = 0;
@@ -374,6 +375,7 @@ static void link_frame(void) {
         start_music();
         return;
     case LINK_LOST:
+        message_light(1);
         if (paired) {
             clear_marker();
         }

@@ -514,7 +514,7 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
     case COURT_VISIBLE:
         if (sequence == CPU_EXHIBITION) {
             /* Preserve the original 9,399-refresh stress profile and
-             * score progression. tests/classic.c times the actual demo
+             * score progression. tests/modes.c times the actual demo
              * without touching the cartridge's RAM. */
             uint8_t *w = GB_get_direct_access(gb, GB_DIRECT_ACCESS_RAM, NULL, NULL);
             assert(R(cpu_mask) == CPU_BOTH && R16(demo_left) == DEMO_UPDATES);

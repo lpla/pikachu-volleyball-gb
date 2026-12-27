@@ -120,7 +120,7 @@ reference: unit build/host build/host-fast build/flight.bin build/shots.bin buil
 	node tests/oracle.mjs "$(REF)"
 
 # Run the final ROM. The optional capture target records the same runs.
-build/sameboy: tests/sameboy.c src/game.h src/front.h $(OBSERVERS) build/art.h build/opening.h build/opening.inc build/font.inc | build
+build/sameboy: tests/sameboy.c src/game.h src/front.h src/timing.h $(OBSERVERS) build/art.h build/opening.h build/opening.inc build/font.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/sameboy.c $(EMU_LIB)
 build/cable: tests/cable.c $(OBSERVERS) src/link.h src/game.h src/modes.h build/opening.h build/font.inc | build
 	$(CC) $(EMU_CFLAGS) -Ibuild -o $@ tests/cable.c $(EMU_LIB)
@@ -195,6 +195,10 @@ disconnect-check: all build/cable
 		prefix="build/disconnect-$$model"; \
 		build/cable build/PikaVolley.gb build/base.noi "$$boots/$${model}_boot.bin" \
 			"$$boots/$${peer}_boot.bin" $$model $$peer 832 "$$prefix" --unplug-paused; \
+		cmp "$${prefix}1.trace" "$${prefix}2.trace"; \
+		prefix="build/disconnect-serve-$$model"; \
+		build/cable build/PikaVolley.gb build/base.noi "$$boots/$${model}_boot.bin" \
+			"$$boots/$${peer}_boot.bin" $$model $$peer 832 "$$prefix" --unplug-on-serve; \
 		cmp "$${prefix}1.trace" "$${prefix}2.trace"; \
 	done
 

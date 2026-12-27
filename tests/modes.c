@@ -221,6 +221,25 @@ static void win_rally(unsigned seed, unsigned expected) {
     assert(0 && "Expected the rally to end");
 }
 
+/* Pause on the first playable refresh, before the court starts fading
+ * in. The controls must be readable, and resuming must leave the clock
+ * and the original black palette exactly where the player stopped. */
+static void pause_before_fade_in(void) {
+    assert(R(wait_ticks) == FIRST_SERVE_STEPS);
+    tap(KEY_START);
+    wait_frames(2);
+    assert(R(paused) && footer_visible(pixels));
+    tap(KEY_A);
+    wait_frames(2);
+    assert(R(paused) && footer_visible(pixels));
+    frame(KEY_START);
+    assert(!R(paused) && R(wait_ticks) == FIRST_SERVE_STEPS);
+    frame(0);
+    for (unsigned i = 1; i < 160 * 144; ++i) {
+        assert(pixels[i] == pixels[0]);
+    }
+}
+
 static void start_point(void) {
     for (unsigned k = 0; k < 400 && (R(wait_ticks) || R(slow) || R(break_ticks)); k++) {
         frame(0);
@@ -711,6 +730,7 @@ int main(int argc, char **argv) {
             }
             assert(R(screen) == MATCH && R(cpu_mask) == CPU_LEFT && R(human_right));
             assert(!R(server) && read_ball(ram.ball).x == 56);
+            pause_before_fade_in();
             start_point();
             side_help(1, 6);
             unsigned before = ticks;

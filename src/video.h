@@ -25,6 +25,7 @@ enum { BG_INDEX = 0x68, OBJ_INDEX = 0x6a };
 void write_pairs(uint8_t *dest, const uint8_t *source, uint8_t pairs) __sdcccall(0);
 void fade_colors(uint8_t port, uint8_t colors, const uint16_t *source) __sdcccall(0);
 void light(uint8_t level) BANKED;
+void message_light(uint8_t visible) BANKED;
 void beach_step(void);
 void menu_screen(uint8_t link);
 void place_marker(const uint8_t *tiles);
