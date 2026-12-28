@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.7.3
+
+### Screen transitions
+
+- Opening Options or the Link menu, changing language and returning to
+  the title now use a short black transition. The screen used to flash
+  white while the game loaded the next set of tiles.
+- The court, players and score now fade together. On Game Boy Color the
+  top of a digit could pick up a different shade from the bottom. On
+  Game Boy the background and sprite shades now change in one refresh.
+- Classic and Story start loading the court sooner. The selection voice
+  finishes during loading. Link keeps its original countdown.
+
+### Sound
+
+- Changing language while the cursor sound plays now gives the audio
+  timer time to finish the sample. Color fades can also play a waiting
+  wave packet between palette transfers. The samples, music and sound
+  settings are unchanged.
+
+### Verification
+
+- The title test now catches blocked video writes between visits to the
+  menu. The browser test checks for white frames when skipping the intro,
+  launching a match and switching languages in both directions.
+- The cartridge tests check the order of the 16 wave RAM writes, the
+  interval between channel triggers and the timing of palette changes.
+  See [the engine guide](docs/engine.md#screen-changes-and-fades) for the
+  transfer rules and how the audio timer shares this time.
+
 ## 0.7.2
 
 ### Playing

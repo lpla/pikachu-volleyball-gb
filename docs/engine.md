@@ -224,8 +224,9 @@ patterns. Rallies keep the same sprite budget and moving clouds.
 
 - An interrupt between a status check and a write can push the write into
   [pixel transfer][vram]. The LCD then ignores it. On Color even a failed
-  [palette write][colors] can advance the destination index. Keep the check
-  and both bytes of a color together. Let interrupts run between attempts.
+  [palette write][colors] can advance the destination index. During a
+  visible scanline, keep the status check and the write together. The
+  [fade handler](../src/lighting.c) normally writes colors in VBlank.
 - A successful write can arrive too late for this refresh. If a banner is
   already visible, wait until the LCD has scanned line 55 before replacing
   its patterns. The next refresh sees the complete new size. After the wait
@@ -298,13 +299,45 @@ columns while the outline expands around the same anchor. [The asset tests](../t
 decode the packed pixels and compare the edges of every row and column
 to the Japanese version, including the initial zoom.
 
-A leftover court sprite below line 55 would shorten a transfer HBlank.
-With DMA disabled, clearing the shadow table in work RAM has no effect
-on hardware OAM. `reset_display()` clears all 40 slots with the LCD off
-before installing the burst. [The title test](../tests/title.c) checks
-the active background page and the separately timed sprite patterns
-against the ROM. It also checks for blocked VRAM writes, late cursor
-changes and early sprite uploads after returning from other screens.
+### Screen changes and fades
+
+Turning off the LCD gives the CPU unrestricted video memory access,
+but the screen goes white even with a black palette. When opening a
+menu, [`blank_menu()`](../src/front.c) waits for the start of VBlank,
+hides the sprites and sets every color to black. The LCD keeps scanning
+while the game replaces the patterns and map. The next scene becomes
+visible only after its data is ready.
+
+Why clear the sprites if the screen is black? A leftover court sprite
+below line 55 can shorten the horizontal blanking interval (HBlank)
+needed by the tile copier. Clearing the shadow table in work RAM has
+no effect on hardware OAM until a DMA transfer runs. On Color, even a
+hidden sprite can cost time, so the game transfers the cleared table
+before loading the new screen. [The title test](../tests/title.c)
+checks for blocked writes during loading as well as late cursor changes
+and early sprite uploads once the title is visible.
+
+[`menu_screen()`](../src/pages.c) picks a copier for each batch of up to
+64 tiles. The fast path uses the stack to move one tile per HBlank and
+keeps interrupts masked. If a cursor sample is still playing, smaller
+writes leave gaps for the audio timer. Switching languages quickly is
+a useful way to exercise both paths in a single visit to Options.
+
+The title runs at 25 steps per second. After a local selection the
+screen reaches black on step 16. Court loading starts on step 20 and
+the voice can keep playing during the upload. Starting the music too
+early would cut off the last packets. Link keeps its 30-step selection
+delay. These counters are independent of the match speed.
+
+A fade has a separate deadline. The score starts on line 0, so a change
+during the first few lines can split one digit across two shades.
+[Lighting](../src/lighting.c) prepares the next shade in work RAM, then
+registers a one-shot VBlank handler. On Game Boy, it writes the background
+and both sprite registers together and skips levels that map to the same
+shades. On Color, a court uses eight background palettes and five sprite
+palettes. The handler copies the background colors first, checking for a
+[waiting audio packet](#streaming-pcm) between groups. It removes itself
+after the update. A rally at constant brightness pays no handler cost.
 
 [Each language](../tools/languages.mjs) has a [bank](../tools/layout.mjs)
 with the same layout. Changing language selects a different bank. For
@@ -346,6 +379,21 @@ row 142 is the baseline and row 143 remains clear under the lettering.
 [wave channel][audio]. While one packet plays, the timer interrupt mixes
 the next packet from music, a voice and an impact. At 256 packets per
 second this gives 8,192 samples per second.
+
+A Color fade and the timer can both fall due during sprite DMA. Waiting
+for the whole palette transfer would delay the sound. Running the full
+mixer first could delay the score colors past line 0. Instead, when the
+timer request is pending, `play_due_wave` can send the 16 prepared bytes
+and their gain from high RAM. It sets bit 2 of `buffered` and leaves the
+timer request pending. The timer then skips playback for that packet and
+prepares the next one. Only the timer advances the sample pointers.
+
+[The cartridge test](../tests/sameboy.c) checks each transfer through the
+channel trigger. At normal speed, one sample lasts 512 T-cycles and a
+packet lasts 16,384. Repeated silence can skip whole periods, so the test
+measures the distance to the nearest multiple of a period. It also
+rejects an early second trigger. The allowance of three sample times
+is a regression threshold for the tested scenes.
 
 Why does [the converter](../tools/pcm.mjs) put silence at 8? The midpoint
 of 0 and 15 is 7.5. Feeding rounding error back into the next sample
