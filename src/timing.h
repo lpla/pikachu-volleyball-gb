@@ -15,7 +15,13 @@
 
 enum {
     STUDIO_STEPS = 165,
-    SELECTION_STEPS = 15 + 15,
+    /* Windows starts loading after 15 steps. The web controller adds 15
+     * more. Let the title reach black at step 16, then keep four steps
+     * for the voice. The last part plays during the court upload. Starting
+     * music() earlier would discard the remaining packets. Keep the link
+     * countdown independent of this local transition. */
+    SELECTION_STEPS = 20,
+    LINK_SELECTION_STEPS = 30,
     FIRST_SERVE_STEPS = 71,
     ROUND_FADE_STEPS = 5,
     LINK_FADE_STEPS = 6,

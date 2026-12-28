@@ -12,6 +12,68 @@
 #include "language.h"
 #include "sky.h"
 
+/* The title and the court share the same 17 shade levels. Keep these
+ * small tables in fixed ROM so DMG never needs the CGB palette bank. */
+const uint8_t fade_grey[17] = {0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfa, 0xfa, 0xf9,
+                               0xf9, 0xf9, 0xe9, 0xe9, 0xe4, 0xe4, 0xe4, 0xe4};
+const uint8_t fade_ink[17] = {0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xfc, 0xf8, 0xf8, 0xf4,
+                              0xf4, 0xf4, 0xe4, 0xe4, 0xe0, 0xe0, 0xe0, 0xe0};
+
+/* VBlank only, with interrupts masked. A constant color needs no lookup
+ * or staging. Clear all eight backgrounds and five object palettes. */
+void black_screen(void) {
+    if (_cpu == CGB_TYPE) {
+        BCPS_REG = OCPS_REG = 0x80;
+        // clang-format off
+        __asm
+            xor a
+            ld c,#0x69
+            ld b,#8
+00951$:
+            .rept 8
+                ldh (c),a
+            .endm
+            dec b
+            jr nz,00951$
+            ; As in copy_colors, play a due packet without mixing yet.
+            ; One full VBlank line is enough for the final 40 zeroes.
+            ldh a,(_IF_REG)
+            and #4
+            call nz,_play_due_wave
+            ld c,#0x6b
+            ldh a,(_LY_REG)
+            sub #144
+            cp #9
+            jr nc,00953$
+            xor a
+            ld b,#5
+00952$:
+            .rept 8
+                ldh (c),a
+            .endm
+            dec b
+            jr nz,00952$
+            jr 00955$
+00953$:
+            ld b,#20
+00954$:
+            ldh a,(_STAT_REG)
+            and #2
+            jr nz,00954$
+            xor a
+            ldh (c),a
+            ldh (c),a
+            dec b
+            jr nz,00954$
+00955$:
+        __endasm;
+        // clang-format on
+    } else {
+        BGP_REG = 0xff;
+        OBP0_REG = OBP1_REG = 0xfc;
+    }
+}
+
 static uint8_t text_line[20];
 static const uint8_t banner_map[] = {BANNER,      BANNER + 1,  BANNER + 2,  BANNER + 3,
                                      BANNER + 4,  BANNER + 5,  BANNER + 6,  BANNER + 7,
@@ -80,7 +142,7 @@ check_lcd:
  * to the third store costs 8 + 8 + 3 * (8 + 8) + 2 * 4 = 72 T-cycles,
  * within the 80 above. Call with IME on and a nonzero block count. */
 // clang-format off
-static void write_blocks(uint8_t *dest, const uint8_t *source, uint8_t blocks) __sdcccall(0) __naked {
+void write_blocks(uint8_t *dest, const uint8_t *source, uint8_t blocks) __sdcccall(0) __naked {
     (void)dest;
     (void)source;
     (void)blocks;
@@ -144,51 +206,6 @@ block_two:
 }
 // clang-format on
 
-/* A CGB palette write in mode 3 advances the index but leaves the
- * previous byte in color RAM. The resulting color can survive several
- * refreshes. Keep the STAT test and both bytes of one color together,
- * letting audio and scrolling run between colors. See Pan Docs, Palettes.
- * Only used by the fades. Initial setup has the LCD off. */
-// clang-format off
-void fade_colors(uint8_t port, uint8_t colors, const uint16_t *source) __sdcccall(0) __naked {
-    (void)port;
-    (void)colors;
-    (void)source;
-    __asm
-        push bc
-        ldhl sp,#4
-        ld a,(hl+)
-        ld c,a
-        ld a,#0x80
-        ldh (c),a
-        inc c
-        ld a,(hl+)
-        ld b,a
-        ld a,(hl+)
-        ld h,(hl)
-        ld l,a
-        jr check_color
-retry_color:
-        ei
-        nop
-check_color:
-        di
-        ldh a,(_STAT_REG)
-        and #2
-        jr nz,retry_color
-        ld a,(hl+)
-        ldh (c),a
-        ld a,(hl+)
-        ldh (c),a
-        ei
-        dec b
-        jr nz,check_color
-        pop bc
-        ret
-    __endasm;
-}
-// clang-format on
-
 /* All changing patterns use IDs 0..127 at $9000. The court map at $9800
  * has a stride of 32. Each live row update spans an even number of tiles. */
 #define WRITE_PATTERNS(first, count, src)                                                          \
@@ -225,35 +242,6 @@ void beach_step(void) {
     }
 }
 
-void menu_screen(uint8_t link) {
-    DISPLAY_OFF;
-    BGP_REG = 0xe4;
-    LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
-    sky(0);
-    HIDE_SPRITES;
-    hide_sprites_range(0, 40);
-    if (_cpu == CGB_TYPE) {
-        set_bkg_palette(0, 7, menu_pal);
-        SWITCH_ROM(2);
-        set_bkg_attributes(0, 0, 20, 18, settings_attr);
-        if (link) {
-            VBK_REG = 1;
-            fill_bkg_rect(0, 3, 20, 13, 6);
-            fill_bkg_rect(7, 4, 6, 4, 5);
-            VBK_REG = 0;
-        }
-    }
-    SWITCH_ROM(UI_BANK);
-    set_bkg_data(0, *UI_SETTINGS_COUNT, UI_SETTINGS);
-    const uint8_t *map;
-    if (link) {
-        map = UI_LINK_MAP;
-    } else {
-        map = UI_SETTINGS_MAP;
-    }
-    set_bkg_tiles(0, 0, 20, 18, map);
-    SWITCH_ROM(1);
-}
 /* A legal VRAM write can still tear a picture if the LCD scans it
  * halfway through the upload. Score digits occupy lines 0..15 and
  * the start banner occupies 40..55. Sleep while the old image is being
@@ -368,31 +356,48 @@ void clear_marker(void) {
     SWITCH_ROM(1);
 }
 
+/* Copy visible rows in pairs, skipping the twelve hidden columns. */
+void field_rows(uint8_t y, uint8_t rows, const uint8_t *tiles) {
+    while (rows--) {
+        WRITE_ROW(0, y, 20, tiles);
+        ++y;
+        tiles += 20;
+    }
+}
+
 void field_screen(void) {
-    DISPLAY_OFF;
-    BGP_REG = 0xe4;
-    LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
+    /* A local title selection has already faded to black. Switching
+     * off the LCD would flash white before the court fades in. Keep it
+     * scanning black during the upload. The Link lobby and the next
+     * match of a series still use their own screen change. */
+    if (screen != FADE || cpu_mask == HUMAN_PAIR) {
+        DISPLAY_OFF;
+    }
     sky(0);
-    HIDE_SPRITES;
+    light(0);
+    LCDC_REG = (LCDC_REG & LCDCF_ON) | LCDCF_WIN9C00 | LCDCF_BGON;
     hide_sprites_range(0, 40);
     /* Signed background addressing puts the first 128 patterns at $9000. The rest start at
      * BG_CONT in the space after the last object tile in $8800..$8fff. See remap in
      * tools/art.mjs. */
 #if BG_COUNT > 128
-    set_bkg_data(BANNER, 128 - BANNER, bg_tiles + 16 * BANNER);
-    set_bkg_data(BG_CONT, BG_COUNT - 128, bg_tiles + 2048);
+    WRITE_PATTERNS(BANNER, 128 - BANNER, bg_tiles + 16 * BANNER);
+    write_blocks((uint8_t *)(0x8000u + BG_CONT * 16u), bg_tiles + 2048, 2 * (BG_COUNT - 128));
 #else
-    set_bkg_data(BANNER, BG_COUNT - BANNER, bg_tiles + 16 * BANNER);
+    WRITE_PATTERNS(BANNER, BG_COUNT - BANNER, bg_tiles + 16 * BANNER);
 #endif
     /* Reserve the same 25 glyphs in VRAM for every alphabet. During
      * rallies the court and actors stay in bank 1 regardless of language. */
     SWITCH_ROM(UI_BANK);
-    set_bkg_data(HUD, BANNER - HUD, UI_ALPHABET);
+    WRITE_PATTERNS(HUD, BANNER - HUD, UI_ALPHABET);
     SWITCH_ROM(1);
     beach_reset(&beach);
     displayed_cloud = displayed_wave = footer_on = visible_banner = 0;
-    set_sprite_data(0, OBJ_COUNT, obj_tiles);
-    set_bkg_tiles(0, 0, 20, 18, scene);
+    /* A tile occupies two 8-byte blocks. Split the sprite atlas in half
+     * so each transfer takes OBJ_COUNT blocks and fits the 8-bit counter. */
+    write_blocks((uint8_t *)0x8000u, obj_tiles, OBJ_COUNT);
+    write_blocks((uint8_t *)(0x8000u + OBJ_COUNT * 8u), obj_tiles + OBJ_COUNT * 8u, OBJ_COUNT);
+    field_rows(0, 18, scene);
     /* Fill the twelve initially hidden columns. Scrolling SCX then wraps through all 32
      * columns of sky without moving the rest of the court. */
     for (uint8_t j = 2; j < 10; j++) {
@@ -400,22 +405,24 @@ void field_screen(void) {
             text_line[i] = scene[40];
         }
         if (j == 2 || j == 7) {
-            set_bkg_tiles(20, j, 12, 1, sky_ext);
+            WRITE_ROW(20, j, 12, sky_ext);
         } else {
-            set_bkg_tiles(20, j, 12, 1, (j == 3 || j == 8) ? sky_ext + 12 : text_line);
+            WRITE_ROW(20, j, 12, (j == 3 || j == 8) ? sky_ext + 12 : text_line);
         }
         if (_cpu == CGB_TYPE) {
             for (uint8_t i = 0; i < 12; i++) {
                 text_line[i] = 0;
             }
-            set_bkg_attributes(20, j, 12, 1, text_line);
+            VBK_REG = 1;
+            WRITE_ROW(20, j, 12, text_line);
+            VBK_REG = 0;
         }
     }
     sky(1);
     if (_cpu == CGB_TYPE) {
-        set_bkg_palette(0, 8, field_pal);
-        set_sprite_palette(0, 5, sprite_pal);
-        set_bkg_attributes(0, 0, 20, 18, scene_attr);
+        VBK_REG = 1;
+        field_rows(0, 18, scene_attr);
+        VBK_REG = 0;
     }
     if (beach_id != NOON) {
         set_scene();
@@ -425,7 +432,6 @@ void field_screen(void) {
     if (series == STORY || (paired && cpu_mask != HUMAN_PAIR)) {
         mark_score();
     }
-    light(0);
     SHOW_SPRITES;
 }
 /* Neither side can win while paused. Borrow only tiles 0..19 of

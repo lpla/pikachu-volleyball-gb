@@ -57,7 +57,7 @@ build/options.o build/link.o build/lighting.o build/video.o build/main.o build/m
 build/modes.o: build/labels.inc src/game.h src/physics.h src/probe.h src/front.h src/sound.h src/sky.h
 build/fonts.o build/modes.o: src/language.h build/opening.h
 build/fonts.o: src/video.h src/physics.h build/font.inc src/modes.h build/art.h
-build/scenery.o: build/stages.inc
+build/scenery.o: build/stages.inc src/video.h
 
 # Each generator emits two files. Name a primary target for Make 3.81.
 build/labels.inc: tools/modes.mjs tools/pause.mjs tools/mode-text.mjs tools/tiles.mjs tools/languages.mjs tools/font/glyphs.json | build
@@ -79,7 +79,7 @@ build/main.o build/match.o build/options.o build/front.o: src/probe.h src/front.
 build/match.o build/options.o build/front.o: src/timing.h src/link.h
 build/match.o build/options.o build/lighting.o build/front.o: src/video.h
 build/pages.o build/front.o: src/modes.h
-build/pages.o: src/front.h src/video.h src/game.h src/physics.h
+build/pages.o: src/front.h src/video.h src/game.h src/physics.h src/sound.h
 build/match.o build/video.o build/sky.o build/front.o: src/sky.h
 build/link.o: src/link.h
 

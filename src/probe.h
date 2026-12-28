@@ -19,7 +19,7 @@ enum {
     STUDIO_VISIBLE = 0x60,
     TITLE_ANIMATING = 0x61,
     TITLE_INTERACTIVE = 0x62,
-    SCREEN_LOADING = 0x70, /* Exclude LCD-off screen changes from timings. */
+    SCREEN_LOADING = 0x70, /* Exclude screen uploads from timings. */
     OPTIONS_VISIBLE = 0x71,
     COURT_VISIBLE = 0x72,
     MODES_VISIBLE = 0x74,

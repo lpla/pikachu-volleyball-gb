@@ -1,5 +1,9 @@
 /* Two screens share the same font and cursor. Only the Link screen
- * can start a match. P2 borrows P1's settings during the series. */
+ * can start a match. P2 borrows P1's settings during the series.
+ *
+ * Like game_frame, both entry points run in bank 1. Only the routines
+ * reading the language bank need to stay in fixed ROM. */
+#pragma bank 1
 #include <gb/gb.h>
 #include "game.h"
 #include "modes.h"
@@ -25,17 +29,32 @@ enum {
     BLANK
 };
 
-static void draw_cursor(uint8_t row, uint8_t x, uint8_t y) {
-    __critical {
-        set_bkg_tiles(x, y, 1, 1, UI_CHOICES + (row == cursor ? CURSOR : BLANK) * 10);
+/* Only the tile reads need the language bank. Protect each pair of
+ * VRAM writes separately so a cursor sound can continue playing
+ * while the next button press repaints a row. A cursor uses just
+ * the first tile of its strip. */
+static void draw_choice(uint8_t *dest, uint8_t id) NONBANKED {
+    SWITCH_ROM(UI_BANK);
+    const uint8_t *strip = UI_CHOICES + id * 10;
+    if (id < CURSOR) {
+        write_pairs(dest, strip, 5);
+    } else {
+        uint8_t tile = *strip;
+        __critical {
+            while (STAT_REG & 2) {
+            }
+            *dest = tile;
+        }
     }
+    SWITCH_ROM(1);
 }
 
 static void update_options(void) {
-    SWITCH_ROM(UI_BANK);
+    /* Both menus start on row 4 of the 32-tile-wide background map. */
+    uint8_t *line = (uint8_t *)(0x9800u + 4 * 32);
     if (screen == PICK_ROLE) {
-        draw_cursor(0, 7, 4);
-        draw_cursor(1, 7, 7);
+        draw_choice(line + 7, cursor == 0 ? CURSOR : BLANK);
+        draw_choice(line + 3 * 32 + 7, cursor == 1 ? CURSOR : BLANK);
     } else {
         uint8_t values[] = {FORMAT_FIRST + two_legs,
                             SPEED_FIRST + (hz == 20   ? 0
@@ -43,21 +62,19 @@ static void update_options(void) {
                                                       : 2),
                             MUSIC_FIRST + audio, EFFECTS_FIRST + !effects, LANGUAGE_NAME};
         for (uint8_t row = 0; row < ROW_COUNT; ++row) {
-            uint8_t y = 4 + 2 * row;
-            draw_cursor(row, 1, y);
-            __critical {
-                set_bkg_tiles(10, y, 10, 1, UI_CHOICES + values[row] * 10);
-            }
+            draw_choice(line + 1, row == cursor ? CURSOR : BLANK);
+            draw_choice(line + 10, values[row]);
+            line += 2 * 32;
         }
     }
-    SWITCH_ROM(1);
 }
 
 static void show_options(void) {
     probe = SCREEN_LOADING;
+    hide_menu(screen == PICK_ROLE);
     menu_screen(screen == PICK_ROLE);
     update_options();
-    DISPLAY_ON;
+    reveal_menu();
     probe = OPTIONS_VISIBLE;
 }
 

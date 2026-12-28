@@ -29,8 +29,16 @@ static uint8_t choice;
 static uint8_t brightness, from_link;
 static uint16_t page;
 static uint32_t clock_phase;
-static const uint8_t dmg_fade[17] = {0xff, 0xff, 0xff, 0xfe, 0xfe, 0xfe, 0xfa, 0xfa, 0xf9,
-                                     0xf9, 0xf9, 0xe9, 0xe9, 0xe4, 0xe4, 0xe4, 0xe4};
+static void title_colors(const uint16_t *palette, uint8_t count, uint8_t burst) {
+    fade.backgrounds = count;
+    fade.objects = burst;
+    memcpy(fade.bg, palette, count * 8u);
+    if (burst) {
+        memcpy(fade.obj, palette + 4, 8);
+    }
+    queue_fade();
+}
+
 static void shade(uint8_t level, uint8_t logo) {
     /* Each CGB palette holds four 16-bit colors. The precomputed ramps include both
      * endpoints. */
@@ -40,35 +48,91 @@ static void shade(uint8_t level, uint8_t logo) {
     brightness = level;
     if (_cpu == CGB_TYPE) {
         if (logo) {
-            fade_colors(BG_INDEX, 24, logo_ramp + (uint16_t)level * 24u);
+            title_colors(logo_ramp + (uint16_t)level * 24u, 6, 0);
         } else if (screen == FADE && from_link) {
-            fade_colors(BG_INDEX, 28, settings_ramp + (uint16_t)level * 28);
+            title_colors(settings_ramp + (uint16_t)level * 28, 7, 0);
         } else {
             const uint16_t *palette = front_ramp + ((uint16_t)level << 5);
-            fade_colors(OBJ_INDEX, 4, palette + 4);
-            fade_colors(BG_INDEX, 32, palette);
+            title_colors(palette, 8, 1);
         }
     } else {
-        uint8_t grey = dmg_fade[level];
-        BGP_REG = grey;
+        uint8_t grey = fade_grey[level];
+        fade.grey = grey;
         /* Move the two lightest shades up one slot for transparent OBJ ink 0. */
-        OBP0_REG = 0xc0 | (grey << 2);
+        fade.ink = 0xc0 | (grey << 2);
+        queue_fade();
     }
 }
-static void reset_display(void) {
-    DISPLAY_OFF;
-    LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
+/* Never disable the LCD for a live screen change. With the display off,
+ * even a black palette produces white. Hide the objects and keep scanning
+ * black while the new map and patterns are installed. */
+static void blank_menu(void) {
     sky(0);
+    /* Keep the timing check and the blackout together. A cursor sample
+     * can still be playing on a quick change of language. */
+    for (;;) {
+        uint8_t ready;
+        __critical {
+            uint8_t line = LY_REG;
+            ready = line >= 144 && line <= 149;
+            if (ready) {
+                LCDC_REG = LCDCF_ON | LCDCF_WIN9C00 | LCDCF_BGON;
+                black_screen();
+            }
+        }
+        if (ready) {
+            break;
+        }
+        vsync();
+    }
     hide_sprites_range(0, 40);
-    /* A stale court sprite below the burst would shorten a transfer
-     * HBlank. DMA is off, so clear all 40 hardware slots with the LCD
-     * stopped before installing the 25 title objects. */
-    memset((void *)_OAMRAM, 0, 40u * 4u);
+    /* On Color, a hidden OBJ can still shorten HBlank. Empty hardware
+     * OAM before relying on a full line for a 16-byte transfer. */
+    if (_cpu == CGB_TYPE) {
+        ENABLE_OAM_DMA;
+        __critical {
+            refresh_OAM();
+        }
+        DISABLE_OAM_DMA;
+    }
     brightness = 255;
-    BGP_REG = 0xe4;
     prepared = pending_page = 0;
     clock_phase = 0;
 }
+
+void hide_menu(uint8_t link) BANKED {
+    blank_menu();
+    if (_cpu != CGB_TYPE) {
+        return;
+    }
+    VBK_REG = 1;
+    field_rows(0, 18, settings_attr);
+    if (link) {
+        static const uint8_t body[20] = {6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+                                         6, 6, 6, 6, 6, 6, 6, 6, 6, 6};
+        static const uint8_t roles[6] = {5, 5, 5, 5, 5, 5};
+        for (uint8_t row = 3; row < 16; ++row) {
+            uint8_t *dest = (uint8_t *)(0x9800u + row * 32u);
+            write_pairs(dest, body, 10);
+            if (row >= 4 && row < 8) {
+                write_pairs(dest + 7, roles, 3);
+            }
+        }
+    }
+    VBK_REG = 0;
+}
+
+void reveal_menu(void) BANKED {
+    if (_cpu == CGB_TYPE) {
+        title_colors(settings_ramp + 16 * 28, 7, 0);
+    } else {
+        fade.grey = 0xe4;
+        fade.ink = 0xe0;
+        queue_fade();
+    }
+    vsync();
+}
+
 void boot_screen(void) BANKED {
     probe = SCREEN_LOADING;
     link_stop();
@@ -77,7 +141,13 @@ void boot_screen(void) BANKED {
     choice = PLAY_SOLO;
     screen = INTRO;
     step_index = 0;
-    reset_display();
+    DISPLAY_OFF;
+    LCDC_REG = LCDCF_WIN9C00 | LCDCF_BGON;
+    sky(0);
+    hide_sprites_range(0, 40);
+    brightness = 255;
+    prepared = pending_page = 0;
+    clock_phase = 0;
     uint8_t base[16];
     for (uint8_t i = 0; i < 16; i++) {
         base[i] = 255;
@@ -93,7 +163,12 @@ void boot_screen(void) BANKED {
     for (uint8_t i = 0; i < 36; i++) {
         set_bkg_tile_xy(7 + i % 6, 6 + i / 6, 1 + i);
     }
-    shade(0, 1);
+    if (_cpu == CGB_TYPE) {
+        set_bkg_palette(0, 6, logo_ramp);
+    } else {
+        BGP_REG = 0xff;
+    }
+    brightness = 0;
     DISPLAY_ON;
     probe = STUDIO_VISIBLE;
 }
@@ -124,7 +199,7 @@ static void enable_input(void) {
     probe = TITLE_INTERACTIVE;
 }
 static void show_title(uint8_t skip) {
-    reset_display();
+    blank_menu();
     /* Side belongs to this visit, never to the saved settings. */
     human_right = 0;
     page = skip ? FIRST_MENU_PAGE : 0;
@@ -137,26 +212,38 @@ static void show_title(uint8_t skip) {
     if (skip) {
         held &= joypad();
     }
-    /* The 25 objects stay put until the next screen. Only their pixels
-     * change. DMA stays off, as it does for the other menu screens. */
-    memcpy((void *)_OAMRAM, burst_oam, sizeof(burst_oam));
-    LCDC_REG |= LCDCF_OBJ16 | LCDCF_OBJON;
+    /* The next VBlank installs one complete list of 25 objects. The
+     * cleared tail keeps old court sprites out of the first menu frame. */
+    memcpy((void *)shadow_OAM, burst_oam, sizeof(burst_oam));
     if (_cpu == CGB_TYPE) {
-        set_bkg_attributes(0, 0, 20, 18, skip ? front_attr : opening_attr);
+        VBK_REG = 1;
+        field_rows(0, 18, skip ? front_attr : opening_attr);
+        VBK_REG = 0;
     }
-    if (!skip) {
-        set_bkg_tiles(0, 0, 20, 18, opening_map);
-    }
-    shade(skip ? 16 : 0, 0);
     if (skip) {
         held &= joypad();
-        enable_input();
         draw_choice(choice, 1);
+    } else {
+        field_rows(0, 18, opening_map);
+    }
+    /* Arm the sprite transfer and the colors together. Do not mask
+     * a VBlank while copying the 72 bytes of a Color title. */
+    if (LY_REG >= 130 && LY_REG < 144) {
+        vsync();
+    }
+    __critical {
+        ENABLE_OAM_DMA;
+        shade(skip ? 16 : 0, 0);
+    }
+    vsync();
+    DISABLE_OAM_DMA;
+    LCDC_REG |= LCDCF_OBJ16 | LCDCF_OBJON;
+    if (skip) {
+        enable_input();
     } else {
         screen = OPENING;
         probe = TITLE_ANIMATING;
     }
-    DISPLAY_ON;
 }
 void return_to_title(void) BANKED {
     probe = SCREEN_LOADING;
@@ -183,15 +270,6 @@ static void present_page(void) {
     if (pending_page) {
         LCDC_REG ^= LCDCF_BG8000;
         pending_page = 0;
-        if (screen == OPENING && page <= 55) {
-            if (_cpu == CGB_TYPE) {
-                const uint16_t *palette = intro_ramp + (page << 4);
-                fade_colors(OBJ_INDEX, 4, palette + 4);
-                fade_colors(BG_INDEX, 16, palette);
-            } else if (page <= 25) {
-                shade((page * 16u) / 25u, 0);
-            }
-        }
     }
 }
 void front_frame(void) BANKED {
@@ -284,7 +362,7 @@ void front_frame(void) BANKED {
         if (step_index == 16) {
             shade(0, 0);
         }
-        if (step_index >= SELECTION_STEPS) {
+        if (step_index >= (from_link ? LINK_SELECTION_STEPS : SELECTION_STEPS)) {
             transition = next_mask + START_WITH_MASK;
         }
         return;
@@ -317,5 +395,13 @@ void front_frame(void) BANKED {
     }
     prepared = 0;
     finish_page();
+    /* Present the new colors and the page on the same refresh. */
+    if (screen == OPENING && page <= 55) {
+        if (_cpu == CGB_TYPE) {
+            title_colors(intro_ramp + (page << 4), 4, 1);
+        } else if (page <= 25) {
+            shade((page * 16u) / 25u, 0);
+        }
+    }
     pending_page = 1;
 }

@@ -1,13 +1,14 @@
 #pragma bank 121
 #include <gb/cgb.h>
 #include "modes.h"
+#include "video.h"
 #include "stages.inc"
 
 void set_scene(void) BANKED {
     uint8_t i = beach_id - 1;
-    set_bkg_data(86, 42, island[i]);
-    set_bkg_data(240, 7, island[i] + 42 * 16);
-    set_bkg_tiles(0, 9, 20, 4, horizon[i]);
+    write_blocks((uint8_t *)(0x9000u + 86 * 16u), island[i], 42 * 2);
+    write_blocks((uint8_t *)(0x8000u + 240 * 16u), island[i] + 42 * 16, 7 * 2);
+    field_rows(9, 4, horizon[i]);
 }
 
 void load_header(uint8_t beach) BANKED {

@@ -85,9 +85,9 @@ void main(void) {
                 modes_frame();
             } else {
                 front_frame();
-                /* Skipping the intro can take several refreshes with the LCD
-                 * stopped. Only count buttons held through the entire load
-                 * as repeats on the first interactive title frame. */
+                /* Skipping the intro takes several refreshes. Only count
+                 * buttons held through the entire load as repeats on the
+                 * first interactive title frame. */
                 previous = held;
             }
             /* We are back in fixed ROM. Loading the court can now switch banks without

@@ -244,7 +244,13 @@ let openingTrace;
 for (const [id, lang] of languages.entries()) {
   for (const model of ['dmg', 'cgb']) {
     const path = 'build/' + model + '-opening' + (id ? '-' + lang.code : '');
-    const log = play(path, model, 4, 1040, !id && flags.includes('--capture') ? 1000 : 0, id);
+    // Count all VBlanks, including the black frames for copying each
+    // scene. Color also streams the map attributes. Keep 271 complete
+    // court refreshes and the final VBlank on both.
+    const entrance = model === 'dmg' ? [398, 575, 700, 757] : [399, 577, 702, 761];
+    const arrival = entrance[3];
+    const capture = !id && flags.includes('--capture') ? 1000 : 0;
+    const log = play(path, model, 4, arrival + 272, capture, id);
     const trace = read(path + '.trace');
     if (!openingTrace) openingTrace = trace;
     assert(trace.equals(openingTrace), 'Opening changed the rally in ' + path);
@@ -256,8 +262,8 @@ for (const [id, lang] of languages.entries()) {
       .match(/Front tasks=(\d+) peak=(\d+) gaps=(\d+)/)
       .slice(1)
       .map(Number);
-    assert.deepEqual(events, [396, 570, 695, 768]);
-    assert(tasks[0] > 740 && tasks[1] < 70224 && tasks[2] === 0);
+    assert.deepEqual(events, entrance);
+    assert(tasks[0] === 733 && tasks[1] < 70224 && tasks[2] === 0);
     const comp = compare(path + '.trace');
     const images = ['studio', 'slide', 'main', 'link'].map((t) =>
       hash(read(path + '-' + t + '.ppm')),

@@ -10,6 +10,7 @@
 #include "modes.h"
 #include "language.h"
 #include "video.h"
+#include "sound.h"
 
 uint8_t language = 0;
 void change_language(uint8_t forward) {
@@ -30,23 +31,61 @@ void load_mark(void) {
     SWITCH_ROM(previous);
 }
 
+/* The LCD is scanning a black screen with sprites disabled. That gives
+ * the stack copier a full HBlank on every line. Only use it with the
+ * audio stream stopped. It masks interrupts for one line per tile. */
+static void upload(uint16_t address, const uint8_t *tiles, uint8_t count) {
+    __critical {
+        hblank_copy_destination = (uint8_t *)address;
+        hblank_copy_vram(tiles, count);
+    }
+}
+
 void load_labels(uint8_t show_menu) {
     uint8_t previous = CURRENT_BANK;
     SWITCH_ROM(UI_BANK);
+    upload(0x8800, UI_COMMON, 64);
     if (show_menu) {
-        /* Sample releases, never presses. A held START must stop at
-         * the title, but a second tap must be able to start a match.
-         * Poll between copies because LCD-off loads have no VBlank. */
-        set_bkg_data(128, 64, UI_COMMON);
         held &= joypad();
-        set_bkg_data(192, 64, UI_COMMON + 64 * 16);
+    }
+    upload(0x8c00, UI_COMMON + 64 * 16, 64);
+    if (show_menu) {
         held &= joypad();
-        set_bkg_tiles(0, 0, 20, 18, UI_MENU);
+        field_rows(0, 18, UI_MENU);
         held &= joypad();
-    } else {
-        set_bkg_data(128, 128, UI_COMMON);
     }
     SWITCH_ROM(previous);
+}
+
+void menu_screen(uint8_t link) {
+    SWITCH_ROM(UI_BANK);
+    uint8_t count = *UI_SETTINGS_COUNT;
+    /* Signed tile IDs 128..255 continue at $8800, below IDs 0..127. */
+    /* A quick language change can still have a cursor sound playing.
+     * Keep TIMA running until its final packet. Title loads always start
+     * with the mixer stopped and can use the full HBlank copier. */
+    uint16_t address = 0x9000;
+    const uint8_t *tiles = UI_SETTINGS;
+    while (count) {
+        uint8_t n = count > 64 ? 64 : count;
+        if (audio_busy()) {
+            write_blocks((uint8_t *)address, tiles, n * 2);
+        } else {
+            upload(address, tiles, n);
+        }
+        tiles += (uint16_t)n * 16;
+        address += (uint16_t)n * 16;
+        if (address == 0x9800) {
+            address = 0x8800;
+        }
+        count -= n;
+    }
+    const uint8_t *map = UI_SETTINGS_MAP;
+    if (link) {
+        map = UI_LINK_MAP;
+    }
+    field_rows(0, 18, map);
+    SWITCH_ROM(1);
 }
 
 /* A cursor move has to beat scanline 64. The title sprites shorten
@@ -115,7 +154,7 @@ void choice_tiles(uint8_t row, uint8_t selected) {
     uint8_t y = 8 + row * 2;
     if (selected) {
         const uint8_t *src = UI_SELECTED + ((uint16_t)row << 8);
-        if (LCDC_REG & LCDCF_ON) {
+        if (LCDC_REG & LCDCF_OBJON) {
             __critical {
                 uint8_t saved = IE_REG;
                 IE_REG = LCD_IFLAG;
@@ -126,7 +165,7 @@ void choice_tiles(uint8_t row, uint8_t selected) {
                 IE_REG = saved;
             }
         } else {
-            set_bkg_data(TITLE_ACTIVE_TILE, 16, src);
+            upload(0x8000u + TITLE_ACTIVE_TILE * 16u, src, 16);
         }
     }
     if (row == PLAY_SOLO) {
@@ -185,11 +224,11 @@ void prepare_page(uint16_t page) {
     uint8_t previous = CURRENT_BANK;
     SWITCH_ROM(UI_BANK);
     memcpy(&picture, UI_FRAMES + page * sizeof(picture), sizeof(picture));
-    if (!(LCDC_REG & LCDCF_ON)) {
+    if (!(LCDC_REG & LCDCF_OBJON)) {
         SWITCH_ROM(picture.mosaic.bank);
-        set_bkg_data(0, MOSAIC_TILES, picture.mosaic.pixels);
+        upload(0x9000, picture.mosaic.pixels, MOSAIC_TILES);
         SWITCH_ROM(picture.logo.bank);
-        set_bkg_data(MOSAIC_TILES, LOGO_TILES, picture.logo.pixels);
+        upload(0x9000u + MOSAIC_TILES * 16u, picture.logo.pixels, LOGO_TILES);
     } else {
         hidden = (uint8_t *)((LCDC_REG & LCDCF_BG8000) ? 0x9000 : 0x8000);
         __critical {
@@ -207,9 +246,9 @@ void prepare_page(uint16_t page) {
 
 void finish_page(void) {
     uint8_t previous = CURRENT_BANK;
-    if (!(LCDC_REG & LCDCF_ON)) {
+    if (!(LCDC_REG & LCDCF_OBJON)) {
         SWITCH_ROM(picture.burst.bank);
-        set_sprite_data(BURST_TILE, BURST_TILES, picture.burst.pixels);
+        upload(0x8000u + BURST_TILE * 16u, picture.burst.pixels, BURST_TILES);
     } else {
         __critical {
             wait_for_burst();

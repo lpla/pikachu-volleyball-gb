@@ -12,6 +12,11 @@
  * fixed cost even with simultaneous music, voice and impact. The first packet needs one
  * period to prepare. Pausing preserves the buffered packet.
  *
+ * During a CGB palette update, waiting for the whole VBlank handler can
+ * delay CH3, but letting the mixer run can push the next color past its
+ * first scanline. A pending timer request can play the prepared packet
+ * in that window. The interrupt will then only prepare the next one.
+ *
  * Music occupies 0..15 per nibble and each effect 0..8. Halve music before adding the
  * first effect. With two effects, halve the sum again before adding the impact. At most 7
  * + 8 = 15, so adding a byte never carries from one sample to the next. AND $ee then RRCA
@@ -32,6 +37,26 @@ extern uint8_t mix[17]; /* HRAM storage in vectors.s */
 // clang-format off
 void wave_isr(void) __naked {
     __asm
+        ; Both callers use the same unrolled transfer. Inlining it keeps
+        ; the regular timer path and its time to NR34 unchanged.
+        .macro play_wave
+            ; Leave NR51 connected. Muting and reconnecting both outputs
+            ; around a wave RAM write adds another step to the waveform.
+            ldh a,(_mix+16)
+            ldh (_NR50_REG),a
+            ld hl,#_mix
+            xor a
+            ldh (_NR30_REG),a
+            .irp offset,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+                ld a,(hl+)
+                ldh (__AUD3WAVERAM+offset),a
+            .endm
+            ld a,#0x80
+            ldh (_NR30_REG),a
+            ld a,#0x87
+            ldh (_NR34_REG),a
+        .endm
+
         push af
         push bc
         push de
@@ -45,23 +70,10 @@ void wave_isr(void) __naked {
         ld a,(_buffered)
         or a
         jr z,wave_prepare
+        ; Bit 2 marks a packet already played by the palette copier.
         cp #3
-        jr z,wave_prepare
-        ; Leave NR51 connected. Muting and reconnecting both outputs
-        ; around a wave RAM write adds another step to the waveform.
-        ldh a,(_mix+16)
-        ldh (_NR50_REG),a
-        ld hl,#_mix
-        xor a
-        ldh (_NR30_REG),a
-        .irp offset,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
-            ld a,(hl+)
-            ldh (__AUD3WAVERAM+offset),a
-        .endm
-        ld a,#0x80
-        ldh (_NR30_REG),a
-        ld a,#0x87
-        ldh (_NR34_REG),a
+        jr nc,wave_prepare
+        play_wave
 wave_prepare:
         ; STAT and VBlank may now interrupt mixing. Neither changes ROM banks. Delaying EI
         ; until the end can visibly offset one cloud row during a smash. B tracks pending
@@ -301,9 +313,11 @@ wave_restore_bank:
             inc hl
         .endm
         ld a,(_buffered)
-        cp #2
+        ; Bit 1 still tells us whether the last packet was flat even
+        ; when VBlank played it. Publishing the next packet clears bit 2.
+        bit 1,a
         ld a,#2
-        jr c,wave_queued
+        jr z,wave_queued
         inc a
         jr wave_queued
 wave_fresh:
@@ -328,6 +342,26 @@ wave_return:
         pop bc
         pop af
         reti
+
+        ; Called only with IME off and IF.2 set during a CGB fade.
+        ; Do not acknowledge TIMA here. Its interrupt still owns the
+        ; mix for the next period, including bank changes and draining
+        ; the last packet. Preserve BC, DE and HL for the palette loop.
+_play_due_wave::
+        ld a,(_audio_hold)
+        or a
+        ret nz
+        ld a,(_buffered)
+        or a
+        ret z
+        cp #3
+        ret nc
+        or #4
+        ld (_buffered),a
+        push hl
+        play_wave
+        pop hl
+        ret
     __endasm;
 }
 // clang-format on

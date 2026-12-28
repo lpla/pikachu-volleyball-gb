@@ -40,7 +40,8 @@ enum {
     SOLO_RALLY
 };
 static int menu_wait, menu_offset;
-static bool wave_pending;
+static bool wave_ready;
+static unsigned wave_bytes;
 static unsigned target_language, checks;
 static int skip, opening_stage, entrance[5], voice_count, impact_count, simultaneous;
 static unsigned front_start, front_max, front_gaps, front_tasks;
@@ -120,8 +121,8 @@ static void check_selection(GB_gameboy_t *gb, unsigned selected) {
             if (active) {
                 tile = x == 5 || x == 14 ? TITLE_ARROW_TILE + 2 * (y & 1) + (x == 14)
                                          : TITLE_ACTIVE_TILE + 8 * (y & 1) + x - 6;
-                if (selected == PLAY_SOLO && R(human_right) &&
-                    (!R(language) || R(language) == 4) && x >= 7 && x <= 12) {
+                if (selected == PLAY_SOLO && R(human_right) && (!R(language) || R(language) == 4) &&
+                    x >= 7 && x <= 12) {
                     const uint8_t *right = language_data(gb, UI_ACTIVE_MAP) + 20 + 2 * SIDE_COLUMNS;
                     tile = right[(y & 1) * SIDE_COLUMNS + x - SIDE_X];
                     assert(tile >= TITLE_LABEL_TILE);
@@ -390,22 +391,88 @@ static void emit_trace(void) {
     record_step(trace, &ram, R(cpu_mask) & CPU_LEFT ? none : buttons,
                 R(cpu_mask) & CPU_RIGHT ? none : buttons);
 }
+/* Measure the actual CH3 trigger. VBlank may play the packet before
+ * the timer handler starts mixing. Repeated flat packets need no trigger,
+ * so silence can span any whole number of 32-sample periods.
+ * Allow three sample times for interrupt latency, including OAM DMA.
+ * This is a regression budget for these scenarios, not a hardware limit. */
+static void wave_write(uint16_t addr, uint8_t value) {
+    static uint64_t previous;
+    enum { SAMPLE = 512, PERIOD = 32 * SAMPLE, LIMIT = 3 * SAMPLE };
+    if (addr >= 0xff30) {
+        assert(addr == 0xff30 + wave_bytes);
+        ++wave_bytes;
+    } else if (addr == 0xff1e && (value & 0x80)) {
+        assert(wave_bytes == 16);
+        wave_bytes = 0;
+        uint64_t now = counter / 2; /* GB_run counts half T-cycles. */
+        uint64_t gap = now - previous;
+        unsigned error = gap % PERIOD;
+        if (error > PERIOD / 2) {
+            error = PERIOD - error;
+        }
+        /* Reject a second trigger for the same packet as well as a
+         * shortened or stretched interval of more than three samples. */
+        if (previous && (gap < PERIOD - LIMIT || error > LIMIT)) {
+            fprintf(stderr, "CH3 interval %llu T at frame %d, screen %u\n", (unsigned long long)gap,
+                    frame, R(screen));
+            exit(5);
+        }
+        previous = now;
+    }
+}
+
 static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
+    /* From the start of the title fade to the first serve, avoid a white
+     * LCD-off interval and reject writes the LCD would discard in mode 3.
+     * The palette ports have their own check below. */
+    if (sequence == TITLE_SEQUENCE && opening_stage == 4) {
+        if (addr == 0xff40) {
+            assert(v & 0x80);
+        }
+        if (addr >= 0x8000 && addr < 0xa000) {
+            assert((GB_safe_read_memory(gb, 0xff41) & 3) != 3);
+        }
+    }
+    if (wave_ready && addr >= 0xff1e && addr <= 0xff3f) {
+        wave_write(addr, v);
+    }
     /* The timer can play the first note between music() and DISPLAY_ON.
      * Arm on NR51 routing the pulse channels, independently of the LCD.
      * Keep recording through the last mute when leaving the court. */
     if (apu && addr >= 0xff10 && addr <= 0xff3f) {
         static int recording;
         if (recording) {
-            if (addr >= 0xff30) {
-                wave_pending = true;
-            } else if (addr == 0xff1e && (v & 0x80)) {
-                wave_pending = false;
-            }
             fprintf(apu, "%llu,%d,%u,%u,%u,%d\n", (unsigned long long)counter, local, addr - 0xff00,
                     v, R(paused), R(screen) == MATCH);
         } else if (addr == 0xff25 && v == 0xff && R(screen) == MATCH) {
             recording = 1;
+        }
+    }
+    /* The score starts at line 0. A palette can reach RAM intact and
+     * still split a digit across two shades. Check STAT because LY reads
+     * zero during most of the final VBlank line. Only court objects may
+     * finish later, before any sprite using that palette is scanned. */
+    if (addr == 0xff47 || addr == 0xff48 || addr == 0xff49 || addr == 0xff69 || addr == 0xff6b) {
+        if ((started || on_court) && (GB_safe_read_memory(gb, 0xff40) & 128) &&
+            (GB_safe_read_memory(gb, 0xff41) & 3) != 1) {
+            unsigned ly = GB_safe_read_memory(gb, 0xff44);
+            int first = 0;
+            if (addr == 0xff6b && on_court) {
+                unsigned ink = (GB_safe_read_memory(gb, 0xff6a) & 63) / 8;
+                first = 144;
+                for (unsigned i = 0; i < 40; ++i) {
+                    const uint8_t *obj = oam + 4 * i;
+                    if ((obj[3] & 7) == ink && obj[0] > 8 && obj[1] && obj[1] < 168 &&
+                        obj[0] - 16 < first) {
+                        first = obj[0] - 16;
+                    }
+                }
+            }
+            if ((int)ly >= first) {
+                fprintf(stderr, "Late palette %04x at frame %d, line %u\n", addr, frame, ly);
+                exit(5);
+            }
         }
     }
     if ((addr == 0xff69 || addr == 0xff6b) && GB_is_cgb_in_cgb_mode(gb)) {
@@ -459,6 +526,7 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
     }
     switch (v) {
     case STUDIO_VISIBLE:
+        wave_ready = true;
         if (sequence == TITLE_SEQUENCE) {
             started = 1;
             local = 0;
@@ -475,7 +543,7 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         }
         break;
     case TITLE_INTERACTIVE:
-        if (skip) {
+        if (skip || !started) {
             skip = 0;
             started = 1;
             local = 0;
@@ -496,6 +564,11 @@ static bool write_cb(GB_gameboy_t *gb, uint16_t addr, uint8_t v) {
         }
         break;
     case SCREEN_LOADING:
+        /* Button scripts count interactive refreshes. No input is read
+         * during the upload. TITLE_SEQUENCE times those blanks too. */
+        if (sequence != TITLE_SEQUENCE) {
+            started = 0;
+        }
         /* Set the locale before the first studio frame for the intro
          * fixture only. LANGUAGE_TOUR exercises the real controls. */
         if (sequence == TITLE_SEQUENCE && !started) {
@@ -632,7 +705,9 @@ static unsigned keys(void) {
         }
         /* Left and Right choose a side. Select must leave it alone. Navigate
          * to Language through the fourth entry, then test both wraps. */
-        if (frame == 4 || frame == 28 || frame == 66) {
+        /* Vary the gap from cursor movement to the first language
+         * change. A quick switch uploads tiles while CH3 is still playing. */
+        if (frame == 4 || (unsigned)frame == 25 + target_language || frame == 66) {
             return KEY_LEFT;
         }
         if (frame == 8 || frame == 34 || frame == 74 ||
@@ -854,14 +929,14 @@ int main(int argc, char **argv) {
             GB_set_key_mask(gb, keys());
         }
     }
-    /* VBlank can split a 16-byte wave upload. Finish the current
-     * packet through the NR34 trigger. A missing trigger still fails
+    /* The recording may end mid-upload. Finish the current packet
+     * through the NR34 trigger. A missing trigger still fails
      * before the next timer interrupt (16,384 normal-speed T-cycles). */
     uint64_t deadline = counter + 2 * 16384;
-    while (wave_pending && counter < deadline) {
+    while (wave_bytes && counter < deadline) {
         counter += GB_run(gb);
     }
-    assert(!wave_pending);
+    assert(!wave_bytes);
     if (sequence == LANGUAGE_TOUR) {
         assert(checks == 13);
     }

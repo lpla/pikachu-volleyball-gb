@@ -18,6 +18,8 @@ enum {
  * screen can safely switch banks. */
 enum { NO_REQUEST, OPEN_OPTIONS, OPEN_LINK, START_WITH_MASK };
 extern uint8_t transition;
+void hide_menu(uint8_t link) BANKED;
+void reveal_menu(void) BANKED;
 void boot_screen(void) BANKED;
 void front_frame(void) BANKED;
 void return_to_title(void) BANKED;

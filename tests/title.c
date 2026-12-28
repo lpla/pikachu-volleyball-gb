@@ -83,9 +83,14 @@ static bool observe(GB_gameboy_t *g, uint16_t address, uint8_t value) {
             break;
         }
     }
-    if (watching && address >= 0x8000 && address < 0xa000 && (io[0x40] & 128)) {
-        const unsigned ly = io[0x44];
+    /* Include the uploads between visits. A stale sprite can shorten
+     * HBlank while the screen is black, corrupting a later title page. */
+    if (ready && address >= 0x8000 && address < 0xa000 && (io[0x40] & 128)) {
         blocked += (GB_safe_read_memory(g, 0xff41) & 3) == 3;
+        if (!watching) {
+            return true;
+        }
+        const unsigned ly = io[0x44];
         if (address >= 0x8000 + BURST_TILE * 16 && address < 0x8800) {
             burst_written = true;
             late += ly < 56 || ly >= 144;
